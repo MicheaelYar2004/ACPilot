@@ -7,7 +7,10 @@ renderers always follow this overlay. Unknown/invalid state fails closed.
 import math
 import time
 
+import numpy as np
 import pyray as rl
+from openpilot.selfdrive.ui.mici.onroad.torque_bar import arc_bar_pts, TORQUE_ANGLE_SPAN
+from openpilot.system.ui.lib.shader_polygon import draw_polygon
 from cereal import log
 from openpilot.selfdrive.ui.ui_state import UIStatus
 from openpilot.system.ui.lib.application import FontWeight, gui_app
@@ -111,71 +114,115 @@ class ACpilotHud:
     bounds = measure_text_cached(font, text, size)
     rl.draw_text_ex(font, text, rl.Vector2(center_x - bounds.x / 2, y), size, 0, color)
 
+  @staticmethod
+  def _overlaps(a, b):
+    return (b is not None and a.x < b.x + b.width and a.x + a.width > b.x and
+            a.y < b.y + b.height and a.y + a.height > b.y)
+
   def _draw_course(self, rect, course, avoid=None):
     if course is None:
       return
     direction, degrees = course
-    width, height = 103, 75
-    x, y = rect.x + rect.width - width - 18, rect.y + 12
-    if avoid is not None and (x < avoid.x + avoid.width and x + width > avoid.x and
-                              y < avoid.y + avoid.height and y + height > avoid.y):
-      return  # Never cover the true disengaged message on compact layouts.
-    rl.draw_rectangle_rounded(rl.Rectangle(x, y, width, height), 0.25, 8, rl.Color(0, 0, 0, 155))
-    self._text(self._font_bold, direction, 23, x + width / 2, y + 3, rl.WHITE)
-    self._text(self._font_bold, degrees, 22, x + width / 2, y + 27, rl.WHITE)
-    self._text(self._font_regular, "GPS", 12, x + width / 2, y + 55, rl.Color(215, 215, 215, 255))
+    size = 30
+    # Keep both readings equally large. Leave space for the native bottom
+    # torque arc, side panel, and clipped/rounded camera edges.
+    width = max(measure_text_cached(self._font_bold, value, size).x
+                for value in ("NNW", "000°")) + 16
+    if width > rect.width * 0.33:
+      return
+    x = rect.x + rect.width - width - 20
+    degree_height = measure_text_cached(self._font_bold, degrees, size).y
+    direction_height = measure_text_cached(self._font_bold, direction, size).y
+    top = rl.Rectangle(x, rect.y + 12, width, degree_height + 20)
+    bottom = rl.Rectangle(x, rect.y + rect.height - direction_height - 58, width, direction_height + 8)
+    for box, value in ((top, degrees), (bottom, direction)):
+      if self._overlaps(box, avoid):
+        continue
+      rl.draw_rectangle_rounded(box, 0.25, 8, rl.Color(0, 0, 0, 155))
+      self._text(self._font_bold, value, size, x + width / 2, box.y + 2, rl.WHITE)
+      if value == degrees:
+        self._text(self._font_regular, "GPS", 12, x + width / 2, box.y + degree_height + 3,
+                   rl.Color(215, 215, 215, 255))
 
-  def _draw_manual(self, rect, hud, dm_renderer, inactive_camera_dm):
+  def _draw_vision_status(self, rect, hud, dm_renderer, inactive_camera_dm, avoid=None):
+    # Preserve native status and top-icon priority. A red X means only
+    # the camera-based vision policy is confirmed inactive; wheel-touch
+    # monitoring may remain active. Never substitute for an active DMoji.
+    if (not inactive_camera_dm or getattr(dm_renderer, "effective_active", True) or
+        hud.drawing_top_icons()):
+      return
+    dx, dy = rect.x + 16, rect.y + 10
+    area = rl.Rectangle(dx, dy, 78, 60)
+    if self._overlaps(area, avoid):
+      return
+    grey = rl.Color(172, 172, 172, 225)
+    dm_alpha = getattr(getattr(dm_renderer, "_fade_filter", None), "x", 1)
+    if dm_alpha <= 0.03:
+      rl.draw_texture_ex(self._dm_background, rl.Vector2(dx, dy), 0.0, 1.0, rl.Color(170, 170, 170, 175))
+      rl.draw_texture_ex(self._dm_person, rl.Vector2(dx + 4, dy + 4), 0.0, 1.0, grey)
+    # Draw just beside (not over) the native 60px face icon, so subsequent
+    # native rendering cannot paint over the X.
+    red = rl.Color(255, 64, 64, 255)
+    rl.draw_line_ex(rl.Vector2(dx + 61, dy + 36), rl.Vector2(dx + 75, dy + 50), 4, red)
+    rl.draw_line_ex(rl.Vector2(dx + 75, dy + 36), rl.Vector2(dx + 61, dy + 50), 4, red)
+
+  def _draw_manual_indicators(self, rect, hud, angle):
+    # Wheel reads the actual measured angle. The assistance-torque arc
+    # remains neutral and explicitly labeled while no assistance is active.
+    grey = rl.Color(172, 172, 172, 225)
+    wheel_alpha = getattr(getattr(hud, "_wheel_alpha_filter", None), "x", 255)
+    if wheel_alpha <= 5 and angle is not None:
+      w, h = self._wheel.width, self._wheel.height
+      px = int(rect.x + 21 + w / 2)
+      py = int(rect.y + rect.height - 14 - h / 2)
+      rl.draw_texture_pro(self._wheel, rl.Rectangle(0, 0, w, h),
+                          rl.Rectangle(px, py, w, h), (w / 2, h / 2), -angle, grey)
+
+    torque_bar = getattr(hud, "_torque_bar", None)
+    bar_alpha = getattr(getattr(torque_bar, "_torque_line_alpha_filter", None), "x", 1)
+    if bar_alpha <= 0.02:
+      # Exact zero-torque geometry from the native MICI arc renderer,
+      # not fabricated driver or actuator torque.
+      scale = getattr(torque_bar, "_scale", 1.0)
+      if not math.isfinite(scale) or scale <= 0 or scale > 2:
+        return
+      height, radius, offset_y = 14 * scale, 1200 * scale, 22 * scale
+      cx = rect.x + rect.width / 2 + 8
+      cy = rect.y + rect.height + radius - offset_y
+      pts = arc_bar_pts(radius + height / 2, height, -90 - TORQUE_ANGLE_SPAN / 2,
+                        -90 + TORQUE_ANGLE_SPAN / 2, cap_radius=7 * scale)
+      pts = pts + np.array([cx, cy], dtype=np.float32)
+      draw_polygon(rect, pts, color=rl.Color(255, 255, 255, 52))
+      rl.draw_circle(int(cx), int(rect.y + rect.height - offset_y - height / 2),
+                     5 * scale, grey)
+      self._text(self._font_regular, "ASSIST OFF", 10, cx,
+                 rect.y + rect.height - offset_y - height - 13, grey)
+
+  def _draw_manual(self, rect, hud, angle):
     # Dimming applies to the view below native overlays only; never change
     # the physical screen brightness or the native visual-alert renderer.
     rl.draw_rectangle_rec(rect, rl.Color(0, 0, 0, 42))
 
     # Fit the centered label to the actual MICI viewport.
     center_x = rect.x + rect.width / 2
-    size = 34
+    size = 30
     title = "DISENGAGED"
     subtitle = "Manual driving"
     title_size = measure_text_cached(self._font_bold, title, size)
     if title_size.x > rect.width * 0.77:
       size = max(16, int(size * rect.width * 0.77 / title_size.x))
       title_size = measure_text_cached(self._font_bold, title, size)
-    subtitle_size = measure_text_cached(self._font_regular, subtitle, 18)
+    subtitle_size = measure_text_cached(self._font_regular, subtitle, 16)
     width = max(title_size.x, subtitle_size.x) + 28
     height = title_size.y + subtitle_size.y + 17
-    center_y = rect.y + rect.height * 0.50
+    center_y = rect.y + rect.height * 0.43
     x, y = center_x - width / 2, center_y - height / 2
     label_rect = rl.Rectangle(x, y, width, height)
     rl.draw_rectangle_rounded(label_rect, 0.25, 8, rl.Color(0, 0, 0, 170))
     self._text(self._font_bold, title, size, center_x, y + 6, rl.WHITE)
-    self._text(self._font_regular, subtitle, 18, center_x, y + 6 + title_size.y, rl.WHITE)
+    self._text(self._font_regular, subtitle, 16, center_x, y + 6 + title_size.y, rl.WHITE)
 
-    # Only add passive, fixed neutral indicators once the original active
-    # indicator animations have faded. Never present live torque as inactive.
-    grey = rl.Color(172, 172, 172, 225)
-    wheel_alpha = getattr(getattr(hud, "_wheel_alpha_filter", None), "x", 255)
-    if wheel_alpha <= 5:
-      rl.draw_texture_ex(self._wheel, rl.Vector2(rect.x + 21, rect.y + rect.height - 14 - self._wheel.height),
-                         0.0, 1.0, grey)
-
-    torque_bar = getattr(hud, "_torque_bar", None)
-    bar_alpha = getattr(getattr(torque_bar, "_torque_line_alpha_filter", None), "x", 1)
-    if bar_alpha <= 0.02:
-      bar_width = min(220, rect.width * 0.32)
-      y_bar = rect.y + rect.height - 29
-      bar_x = center_x + 8 - bar_width / 2
-      rl.draw_rectangle_rounded(rl.Rectangle(bar_x, y_bar, bar_width, 6), 1.0, 8, grey)
-      rl.draw_circle(int(center_x + 8), int(y_bar + 3), 5, rl.Color(195, 195, 195, 255))
-
-    # Gray icon + red X denotes vision policy inactive. This is cosmetic only;
-    # wheel-touch monitoring and original monitoring alerts remain untouched.
-    dm_alpha = getattr(getattr(dm_renderer, "_fade_filter", None), "x", 1)
-    dx, dy = rect.x + 16, rect.y + 10
-    if inactive_camera_dm and dm_alpha <= 0.03 and (x > dx + 60 or y > dy + 60):
-      rl.draw_texture_ex(self._dm_background, rl.Vector2(dx, dy), 0.0, 1.0, rl.Color(170, 170, 170, 175))
-      rl.draw_texture_ex(self._dm_person, rl.Vector2(dx + 4, dy + 4), 0.0, 1.0, grey)
-      red = rl.Color(255, 64, 64, 255)
-      rl.draw_line_ex(rl.Vector2(dx + 41, dy + 40), rl.Vector2(dx + 56, dy + 55), 4, red)
-      rl.draw_line_ex(rl.Vector2(dx + 56, dy + 40), rl.Vector2(dx + 41, dy + 55), 4, red)
+    self._draw_manual_indicators(rect, hud, angle)
     return label_rect
 
   def render(self, rect, state, alert, hud, dm_renderer):
@@ -189,7 +236,14 @@ class ACpilotHud:
 
     label_rect = None
     if _fully_disengaged(state, now):
-      label_rect = self._draw_manual(rect, hud, dm_renderer, _vision_dm_inactive(state, now))
+      try:
+        angle = float(state.sm["carState"].steeringAngleDeg)
+        if not math.isfinite(angle):
+          angle = None
+      except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        angle = None
+      label_rect = self._draw_manual(rect, hud, angle)
+    self._draw_vision_status(rect, hud, dm_renderer, _vision_dm_inactive(state, now), avoid=label_rect)
     # Retain the GPS direction during ordinary engaged views; no change to
     # the native rainbow path, control mode, or existing status indicators.
     self._draw_course(rect, _gps_course(state, now), avoid=label_rect)
