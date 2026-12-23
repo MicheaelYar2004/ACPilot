@@ -5,17 +5,50 @@ and does not simulate a driving event.
 """
 import subprocess
 import sys
+import pyray as rl
 from pathlib import Path
 
 from openpilot.common.basedir import BASEDIR
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.acpilot_test_helpers import REVIEW_ALERTS, preview_allowed, topic_state
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.system.ui.lib.application import gui_app
+from openpilot.system.ui.lib.application import gui_app, FontWeight
+from openpilot.system.ui.widgets.label import UnifiedLabel
 from openpilot.system.ui.widgets.scroller import NavScroller
 
 REVIEW_DIR = Path(BASEDIR) / "selfdrive/assets/sounds"
 
+
+
+STATUS_COLORS = {
+  "online": rl.Color(105, 228, 137, 255),
+  "neutral": rl.Color(156, 163, 175, 255),
+  "fault": rl.Color(255, 107, 107, 255),
+}
+STATUS_TEXT_GRAY = rl.Color(170, 170, 170, 255)
+
+
+def _status_parts(value):
+  """Classify explicit status states; do not infer health from raw values."""
+  if value.startswith("Fault:"):
+    return "Fault", value[len("Fault:"):].strip(), "fault", True
+  if value == "Fault reported":
+    return "Fault", "Reported", "fault", True
+  state, _, detail = value.partition(" / ")
+  if state == "Online":
+    return state, detail, "online", True
+  if state == "Fault":
+    return state, detail, "fault", True
+  if state in ("Offline", "Unknown", "Disabled", "Enabled", "Off"):
+    return state, detail, "neutral", True
+  if state == "On":
+    return state, detail, "online", True
+  if state in ("overheated", "critical"):
+    return state.capitalize(), "", "fault", True
+  if state == "ok":
+    return "OK", "", "online", True
+  # Storage percentages, network types, and other raw measurements are informational.
+  return value, "", "neutral", False
 
 
 class StatusTile(BigButton):
@@ -23,6 +56,12 @@ class StatusTile(BigButton):
     super().__init__(label, "Unknown", scroll=True)
     self._value_fn = value_fn
     self.set_enabled(False)
+    self._name_label = UnifiedLabel(label, font_size=36, font_weight=FontWeight.ROMAN,
+                                    text_color=STATUS_TEXT_GRAY, scroll=True, wrap_text=False)
+    self._status_label = UnifiedLabel("Unknown", font_size=40, font_weight=FontWeight.BOLD,
+                                      text_color=STATUS_COLORS["neutral"], wrap_text=False)
+    self._status_detail = UnifiedLabel("", font_size=27, font_weight=FontWeight.ROMAN,
+                                       text_color=STATUS_TEXT_GRAY, wrap_text=False)
 
   def _update_state(self):
     super()._update_state()
@@ -30,8 +69,36 @@ class StatusTile(BigButton):
       value = self._value_fn()
     except (AttributeError, KeyError, TypeError, ValueError):
       value = "Unknown"
+    if not isinstance(value, str) or not value:
+      value = "Unknown"
     if self.get_value() != value:
       self.set_value(value)
+
+  def _render(self, _):
+    state, detail, tone, is_status = _status_parts(self.get_value())
+    color = STATUS_COLORS[tone]
+    rect = self._rect
+    # Passive status tile only; existing click/alert guards remain unchanged.
+    rl.draw_rectangle_rounded(rect, 0.4, 10, rl.Color(16, 18, 22, 255))
+    rl.draw_rectangle_rounded_lines_ex(rect, 0.4, 10, 3.0, color)
+    self._status_label.set_text(state)
+    self._status_label.set_font_weight(FontWeight.BOLD if is_status else FontWeight.ROMAN)
+    self._status_label.set_color(color if is_status else STATUS_TEXT_GRAY)
+    self._status_detail.set_text(detail)
+
+    x = rect.x + self.LABEL_HORIZONTAL_PADDING
+    y = rect.y + 15
+    width = self._width_hint()
+    bottom = rect.y + rect.height - 15
+    # Use measured text height so regular gray labels and details don't overlap.
+    for label in (self._name_label, self._status_label, self._status_detail):
+      if label is self._status_detail and not detail:
+        break
+      height = min(label.get_content_height(width) + 4, max(0, bottom - y))
+      if height <= 0:
+        break
+      label.render(rl.Rectangle(x, y, width, height))
+      y += height
 
 
 def _topic(topic):
