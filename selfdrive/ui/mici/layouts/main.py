@@ -1,5 +1,6 @@
 import pyray as rl
 import cereal.messaging as messaging
+from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.ui.mici.layouts.home import MiciHomeLayout
 from openpilot.selfdrive.ui.mici.layouts.settings.settings import SettingsLayout
 from openpilot.selfdrive.ui.mici.layouts.offroad_alerts import MiciOffroadAlerts
@@ -27,6 +28,8 @@ class MiciMainLayout(Scroller):
     self._prev_standstill = False
     self._onroad_time_delay: float | None = None
     self._setup = False
+    self._acpilot_quick_test = None
+    self._acpilot_quick_test_failed = False
 
     # Initialize widgets
     self._home_layout = MiciHomeLayout()
@@ -75,11 +78,33 @@ class MiciMainLayout(Scroller):
       alert_count_callback=self._alerts_layout.active_alerts,
       max_severity_callback=self._alerts_layout.max_severity,
     )
-    for layout in (self._car_onroad_layout, self._body_onroad_layout):
-      layout.set_click_callback(lambda: self._scroll_to(self._home_layout))
+    self._car_onroad_layout.set_click_callback(self._on_car_view_clicked)
+    self._body_onroad_layout.set_click_callback(lambda: self._scroll_to(self._home_layout))
 
     device.add_interactive_timeout_callback(self._on_interactive_timeout)
     ui_state.add_on_body_changed_callbacks(self._on_body_changed)
+
+  def _test_alert_blocked(self):
+    # Read the existing offroad alert list; never clear or acknowledge it.
+    self._alerts_layout._update_state()
+    return self._alerts_layout.active_alerts() > 0
+
+  def _on_car_view_clicked(self):
+    # Keep the normal onroad click behavior exactly as before.
+    if (gui_app.sunnypilot_ui() and not ui_state.started and not ui_state.ignition
+        and not ui_state.engaged and not self._acpilot_quick_test_failed):
+      try:
+        if self._acpilot_quick_test is None:
+          from openpilot.selfdrive.ui.sunnypilot.mici.layouts.acpilot_alert_preview import ParkedQuickTestLayout
+          self._acpilot_quick_test = ParkedQuickTestLayout(
+            self, self._test_alert_blocked, lambda: self._scroll_to(self._alerts_layout),
+            lambda: self._scroll_to(self._home_layout))
+        gui_app.push_widget(self._acpilot_quick_test)
+        return
+      except Exception:
+        self._acpilot_quick_test_failed = True
+        cloudlog.exception("ACpilot parked quick test unavailable")
+    self._scroll_to(self._home_layout)
 
   def _scroll_to(self, layout: Widget):
     layout_x = int(layout.rect.x)
