@@ -5,7 +5,9 @@ MAX_TELEMETRY_AGE = 2.0
 
 REVIEW_ALERTS = (
   ("Engage", "01-engage.wav"),
+  ("Engage (Tizi)", "01-engage-tizi.wav"),
   ("Disengage", "02-disengage.wav"),
+  ("Disengage (Tizi)", "02-disengage-tizi.wav"),
   ("Engagement refused", "03-engagement-refused.wav"),
   ("General notification", "04-general-notification.wav"),
   ("Steering unavailable", "05-steering-temporarily-unavailable.wav"),
@@ -37,13 +39,13 @@ def topic_state(sm, topic, now=None):
     return "Unknown"
 
 
-def preview_allowed(sm, started, ignition, engaged, now=None, *, offroad_mode=False):
+def preview_allowed(sm, started, ignition, engaged, now=None):
   """Fail closed unless fresh telemetry confirms physical ignition is off.
 
-  Preview playback also requires explicit Offroad Mode and an idle stock sound daemon. No vehicle
+  Preview playback must also have an idle stock sound daemon. No vehicle
   commands, Params writes, alert events, or safety settings are involved.
   """
-  if not offroad_mode or started or ignition or engaged:
+  if started or ignition or engaged:
     return False
   now = time.monotonic() if now is None else now
   if any(topic_state(sm, topic, now) != "Online" for topic in ("deviceState", "pandaStates", "managerState")):
@@ -63,14 +65,3 @@ def preview_allowed(sm, started, ignition, engaged, now=None, *, offroad_mode=Fa
     return len(soundd) == 1 and not soundd[0].running and not soundd[0].shouldBeRunning
   except (AttributeError, KeyError, TypeError, ValueError):
     return False
-
-
-def status_tone(value):
-  """Classify explicit status labels, not unverified subsystem health."""
-  state = str(value).strip().lower()
-  if state.startswith("fault"):
-    return "fault"
-  if state == "online" or state.startswith("online /"):
-    return "online"
-  # Offline, unknown, disabled, and raw measurements stay neutral.
-  return "neutral"
