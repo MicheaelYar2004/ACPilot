@@ -1,24 +1,20 @@
 """Draft Mici Test menu: read-only telemetry and parked audio auditions.
 
-This page uses separate review assets, never changes the driving-alert map,
-and does not simulate a driving event.
+This page auditions existing current and custom review assets in isolation,
+never changes the driving-alert map, and does not simulate a driving event.
 """
+import os
 import subprocess
 import sys
+import time
 import pyray as rl
-from pathlib import Path
 
-from openpilot.common.basedir import BASEDIR
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton
-from openpilot.selfdrive.ui.sunnypilot.mici.layouts.acpilot_test_helpers import REVIEW_ALERTS, preview_allowed, topic_state
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.acpilot_test_helpers import REVIEW_ALERTS, REVIEW_FILENAMES, REVIEW_SOURCE, preview_allowed, topic_state
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.widgets.label import UnifiedLabel
 from openpilot.system.ui.widgets.scroller import NavScroller
-
-REVIEW_DIR = Path(BASEDIR) / "selfdrive/assets/sounds"
-
-
 
 STATUS_COLORS = {
   "online": rl.Color(105, 228, 137, 255),
@@ -180,11 +176,12 @@ class AlertsLayout(NavScroller):
     super().__init__()
     self._preview = None
     self._stopping = False
+    self._preview_deadline = 0.0
     self._message = BigButton("Audio preview", "Ignition off required")
     self._message.set_enabled(False)
     self._scroller.add_widget(self._message)
     for label, filename in REVIEW_ALERTS:
-      button = BigButton(label, "Test", scroll=True)
+      button = BigButton(label, REVIEW_SOURCE[label], scroll=True)
       button.set_enabled(lambda: self._allowed() and self._preview is None)
       button.set_click_callback(lambda file_name=filename: self._play(file_name))
       self._scroller.add_widget(button)
@@ -203,15 +200,16 @@ class AlertsLayout(NavScroller):
       ui_state.sm, ui_state.started, ui_state.ignition, ui_state.engaged)
 
   def _play(self, filename):
-    if not self._allowed() or self._preview is not None:
+    if not self._allowed() or self._preview is not None or filename not in REVIEW_FILENAMES:
       return
     try:
       self._preview = subprocess.Popen(
-        [sys.executable, "-m", "openpilot.selfdrive.ui.sunnypilot.mici.layouts.acpilot_audio_preview",
-         str(REVIEW_DIR / filename)],
+        [sys.executable, "-m", "openpilot.selfdrive.ui.sunnypilot.mici.layouts.acpilot_alert_audio",
+         filename, str(os.getpid())],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
       self._stopping = False
-      self._message.set_value("Playing review sound")
+      self._preview_deadline = time.monotonic() + 7.5
+      self._message.set_value("Playing test sound")
     except OSError:
       self._message.set_value("Playback unavailable")
 
@@ -225,7 +223,7 @@ class AlertsLayout(NavScroller):
 
   def _tick(self):
     if self._preview is not None:
-      if not self._allowed():
+      if not self._allowed() or time.monotonic() >= self._preview_deadline:
         self._stop()
       result = self._preview.poll()
       if result is not None:

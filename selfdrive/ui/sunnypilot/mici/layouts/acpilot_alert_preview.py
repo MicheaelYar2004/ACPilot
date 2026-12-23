@@ -11,8 +11,7 @@ import time
 import pyray as rl
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton
-from openpilot.selfdrive.ui.sunnypilot.mici.layouts.acpilot_test import StatusLayout
-from openpilot.selfdrive.ui.sunnypilot.mici.layouts.acpilot_test_helpers import REVIEW_ALERTS, preview_allowed
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.acpilot_test_helpers import REVIEW_ALERTS, REVIEW_SOURCE, REVIEW_SCENARIO, preview_allowed
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
@@ -32,6 +31,7 @@ EXAMPLES = {
   "Emergency takeover": ("Take control immediately", "Emergency takeover", "critical"),
   "Driver distracted": ("Pay attention", "Driver attention", "caution"),
   "Green light": ("Green light", "Notification only", "normal"),
+  "Lead departure": ("Lead vehicle moving", "Notification only", "normal"),
   "Speed-limit confirm": ("Speed limit", "Confirmation", "normal"),
   "Speed-limit adjust": ("Speed limit", "Adjustment", "normal"),
   "Lane departure": ("Lane departure", "Warning", "caution"),
@@ -137,7 +137,9 @@ class AlertSimulationLayout(NavWidget):
     r = self._rect
     rl.draw_rectangle_rec(r, rl.Color(11, 14, 18, 255))
     self._line("TEST MODE", .08, 26, rl.Color(255, 219, 95, 255), True)
-    self._line("SIMULATED ALERT", .21, 15, rl.WHITE)
+    source = REVIEW_SOURCE.get(self._selection[0], "") if self._selection is not None else ""
+    header = "SIMULATED / " + source.upper() if source else "SIMULATED ALERT"
+    self._line(header, .21, 15, rl.WHITE)
     # Re-check guard before painting any demonstration alert, even during a transition.
     if (not self._allowed() or self.is_dismissing
         or gui_app.get_active_widget() is not self):
@@ -145,7 +147,7 @@ class AlertSimulationLayout(NavWidget):
       return
 
     if self._selection is not None and self._phase == "playing":
-      title, detail, tone = EXAMPLES[self._selection[0]]
+      title, detail, tone = EXAMPLES[REVIEW_SCENARIO[self._selection[0]]]
       # Abstract road background, not the live camera or an engaged indicator.
       def pt(x, y):
         return rl.Vector2(r.x + r.width * x, r.y + r.height * y)
@@ -173,25 +175,16 @@ class ParkedQuickTestLayout(NavScroller):
     self._blocked = blocked
     self._show_real_alerts = show_real_alerts
     self._show_home = show_home
-    self._status = StatusLayout()
-    self._list = NavScroller()
     self._simulation = AlertSimulationLayout(self._allowed)
-
-    status = BigButton("Status", "Read-only system state")
-    status.set_click_callback(lambda: self._open(self._status))
-    alerts = BigButton("Alert Test", "Visual + sound", scroll=True)
-    alerts.set_enabled(lambda: self._allowed() and not self._simulation.busy)
-    alerts.set_click_callback(lambda: self._open(self._list, test=True))
-    self._scroller.add_widgets([status, alerts])
 
     note = BigButton("TEST MODE", "Ignition off only", scroll=True)
     note.set_enabled(False)
-    self._list._scroller.add_widget(note)
+    self._scroller.add_widget(note)
     for label, filename in REVIEW_ALERTS:
-      button = BigButton(label, "Test", scroll=True)
+      button = BigButton(label, REVIEW_SOURCE[label], scroll=True)
       button.set_enabled(lambda: self._allowed() and not self._simulation.busy)
       button.set_click_callback(lambda l=label, f=filename: self._choose(l, f))
-      self._list._scroller.add_widget(button)
+      self._scroller.add_widget(button)
 
     gui_app.add_nav_stack_tick(self._tick)
 
@@ -202,22 +195,17 @@ class ParkedQuickTestLayout(NavScroller):
     except Exception:
       return False
 
-  def _open(self, widget, test=False):
-    if gui_app.get_active_widget() is self and _parked() and (not test or self._allowed()):
-      gui_app.push_widget(widget)
-
   def _choose(self, label, filename):
-    if gui_app.get_active_widget() is self._list and self._allowed():
+    if gui_app.get_active_widget() is self and self._allowed():
       self._simulation.select(label, filename)
 
   def _tick(self):
     try:
       self._simulation.tick()
-      if not any(gui_app.widget_in_stack(w) for w in (self, self._status, self._list, self._simulation)):
+      if not any(gui_app.widget_in_stack(w) for w in (self, self._simulation)):
         return
-      # Status remains readable while parked even when faults are reported.
-      testing = gui_app.widget_in_stack(self._list) or gui_app.widget_in_stack(self._simulation)
-      if not _parked() or (testing and not self._allowed()):
+      # The shortcut contains only tests, so close it on any unsafe or unknown state.
+      if not self._allowed():
         self._simulation.stop()
         if gui_app.widget_in_stack(self._base):
           gui_app.pop_widgets_to(self._base, instant=True)
@@ -229,7 +217,7 @@ class ParkedQuickTestLayout(NavScroller):
       self._simulation.stop()
       cloudlog.exception("ACpilot parked quick test stopped")
       if gui_app.widget_in_stack(self._base) and any(gui_app.widget_in_stack(w)
-          for w in (self, self._status, self._list, self._simulation)):
+          for w in (self, self._simulation)):
         gui_app.pop_widgets_to(self._base, instant=True)
         if _parked():
           self._show_home()
