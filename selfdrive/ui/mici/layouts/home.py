@@ -8,7 +8,7 @@ from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.layouts import HBoxLayout
 from openpilot.system.ui.widgets.icon_widget import IconWidget
 from openpilot.system.ui.widgets.label import UnifiedLabel, gui_label
-from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos
+from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos, ASSETS_DIR
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.version import RELEASE_BRANCHES
 
@@ -156,7 +156,18 @@ class MiciHomeLayout(Widget):
       self._mic_icon,
     ], spacing=18)
 
-    self._openpilot_label = UnifiedLabel("sunnypilot", font_size=96, font_weight=FontWeight.DISPLAY, max_width=480, wrap_text=False)
+    self._openpilot_label = UnifiedLabel("ACpilot", font_size=96, font_weight=FontWeight.DISPLAY, max_width=480, wrap_text=False)
+    # Optional home branding: a missing or unsupported asset must not prevent
+    # the original home page from loading. Preserve the original text layout.
+    self._acpilot_wordmark = None
+    if gui_app.sunnypilot_ui():
+      try:
+        if ASSETS_DIR.joinpath("images/acpilot_wordmark.png").is_file():
+          texture = gui_app.texture("images/acpilot_wordmark.png", 440, 86)
+          if texture.id > 0 and texture.width == 440 and texture.height == 86:
+            self._acpilot_wordmark = texture
+      except Exception:
+        self._acpilot_wordmark = None
     self._version_label = UnifiedLabel("", font_size=36, font_weight=FontWeight.ROMAN, max_width=480, wrap_text=False)
     self._large_version_label = UnifiedLabel("", font_size=64, text_color=rl.GRAY, font_weight=FontWeight.ROMAN, max_width=480, wrap_text=False)
     self._date_label = UnifiedLabel("", font_size=36, text_color=rl.GRAY, font_weight=FontWeight.ROMAN, max_width=480, wrap_text=False)
@@ -220,8 +231,14 @@ class MiciHomeLayout(Widget):
   def _render(self, _):
     # TODO: why is there extra space here to get it to be flush?
     text_pos = rl.Vector2(self.rect.x - 2 + HOME_PADDING, self.rect.y - 16)
-    self._openpilot_label.set_position(text_pos.x, text_pos.y)
-    self._openpilot_label.render()
+    if self._acpilot_wordmark is not None:
+      try:
+        rl.draw_texture_v(self._acpilot_wordmark, rl.Vector2(text_pos.x, text_pos.y + 20), rl.WHITE)
+      except Exception:
+        self._acpilot_wordmark = None
+    if self._acpilot_wordmark is None:
+      self._openpilot_label.set_position(text_pos.x, text_pos.y)
+      self._openpilot_label.render()
 
     if self._version_text is not None:
       # release branch
