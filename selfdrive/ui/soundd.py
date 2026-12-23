@@ -35,6 +35,11 @@ if HARDWARE.get_device_type() == "tizi":
 AudibleAlert = car.CarControl.HUDControl.AudibleAlert
 AudibleAlertSP = custom.SelfdriveStateSP.AudibleAlert
 
+# Host review candidate: private, local sound slot, never serialized to
+# cereal; negative value cannot collide with a Cap'n Proto enum ordinal.
+_ACPILOT_ADVISORY_SLOT = -1
+_ACPILOT_ADVISORY_TYPE = "e2eChime/permanent"
+
 
 sound_list_sp: dict[int, tuple[str, int | None, float]] = {
   # AudibleAlertSP, file name, play count (none for infinite)
@@ -56,6 +61,7 @@ sound_list: dict[int, tuple[str, int | None, float]] = {
   AudibleAlert.warningImmediate: ("warning_immediate.wav", None, MAX_VOLUME),
 
   **sound_list_sp,
+  _ACPILOT_ADVISORY_SLOT: ("green_light.wav", 1, MAX_VOLUME),
 }
 if HARDWARE.get_device_type() == "tizi":
   sound_list.update({
@@ -93,8 +99,11 @@ class Soundd(QuietMode):
   def load_sounds(self):
     self.loaded_sounds: dict[int, np.ndarray] = {}
 
-    # Load all sounds
+    # Load all existing sounds exactly as before; the optional advisory
+    # sound is loaded separately so a missing file cannot stop stock audio.
     for sound in sound_list:
+      if sound == _ACPILOT_ADVISORY_SLOT:
+        continue
       filename, play_count, volume = sound_list[sound]
 
       with wave.open(BASEDIR + "/selfdrive/assets/sounds/" + filename, 'r') as wavefile:
@@ -104,6 +113,28 @@ class Soundd(QuietMode):
 
         length = wavefile.getnframes()
         self.loaded_sounds[sound] = np.frombuffer(wavefile.readframes(length), dtype=np.int16).astype(np.float32) / (2**16/2)
+
+    self._load_optional_advisory()
+
+  def _load_optional_advisory(self):
+    # Advisory only. A bad/missing file keeps the existing shared prompt.
+    filename = sound_list[_ACPILOT_ADVISORY_SLOT][0]
+    try:
+      with wave.open(BASEDIR + "/selfdrive/assets/sounds/" + filename, 'r') as wav:
+        if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate(), wav.getcomptype()) != (1, 2, SAMPLE_RATE, "NONE"):
+          return
+        count = wav.getnframes()
+        if not 0 < count <= 5 * SAMPLE_RATE:
+          return
+        raw = wav.readframes(count)
+        if len(raw) != count * 2:
+          return
+      samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / (2**16/2)
+      if not np.any(samples):
+        return
+      self.loaded_sounds[_ACPILOT_ADVISORY_SLOT] = samples
+    except (OSError, EOFError, ValueError, wave.Error):
+      return
 
   def get_sound_data(self, frames): # get "frames" worth of data from the current alert sound, looping when required
 
@@ -142,7 +173,17 @@ class Soundd(QuietMode):
 
   def get_audible_alert(self, sm):
     if sm.updated['selfdriveState']:
-      new_alert = sm['selfdriveState'].alertSound.raw
+      state = sm['selfdriveState']
+      new_alert = state.alertSound.raw
+      # Use the stock prompt unless the winning event is the exact known
+      # advisory and its optional sample loaded successfully. Do not replace
+      # an already-playing stock prompt with an advisory on a same-ID
+      # transition. Returning from advisory to stock prompt uses stock audio.
+      if (new_alert == AudibleAlert.prompt and sm.valid['selfdriveState'] and
+          state.alertType == _ACPILOT_ADVISORY_TYPE and
+          _ACPILOT_ADVISORY_SLOT in self.loaded_sounds and
+          self.current_alert != AudibleAlert.prompt):
+        new_alert = _ACPILOT_ADVISORY_SLOT
       self.update_alert(new_alert)
     elif check_selfdrive_timeout_alert(sm):
       self.update_alert(AudibleAlert.warningImmediate)
