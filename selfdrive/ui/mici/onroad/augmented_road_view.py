@@ -178,7 +178,7 @@ class AugmentedRoadView(CameraView):
     elif ui_state.ignition and not ui_state.started:
       self._offroad_label.set_text("openpilot can't start\ncheck alerts")
     elif gui_app.sunnypilot_ui() and not ui_state.started and not ui_state.ignition and not ui_state.engaged:
-      self._offroad_label.set_text("tap for Status\nand Alert Test")
+      self._offroad_label.set_text("tap for\nAlert Tests")
     else:
       self._offroad_label.set_text("start the car to\nuse ACpilot")
 
