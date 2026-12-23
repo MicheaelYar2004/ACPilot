@@ -11,6 +11,7 @@ from openpilot.selfdrive.ui.mici.widgets.button import BigCircleButton
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog, BigDialog
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.sunnylink import SunnylinkLayoutMici
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.models import ModelsLayoutMici
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.acpilot_test import TestLayout
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr
@@ -54,7 +55,12 @@ class SettingsLayoutSP(OP.SettingsLayout):
     self._disable_offroad_btn.set_click_callback(lambda: self._handle_always_offroad(False))
     self._disable_offroad_btn.set_visible(lambda: ui_state.always_offroad)
 
+    test_panel = TestLayout()
+    test_btn = SettingsBigButton("Test", "", gui_app.texture("icons_mici/settings/device/info.png", 64, 64))
+    test_btn.set_click_callback(lambda: gui_app.push_widget(test_panel))
+
     items = self._scroller._items.copy()
+    items.append(test_btn)
 
     items.insert(1, sunnylink_btn)
     items.insert(2, models_btn)
@@ -90,3 +96,4 @@ class SettingsLayoutSP(OP.SettingsLayout):
       dlg = BigConfirmationDialog(tr("slide to force offroad"), self.icon_offroad_slider, red=True,
                                   confirm_callback=lambda: _set_offroad_status(True))
     gui_app.push_widget(dlg)
+
