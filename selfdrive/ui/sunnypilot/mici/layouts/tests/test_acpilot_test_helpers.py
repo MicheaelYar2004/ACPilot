@@ -74,7 +74,9 @@ def test_status_never_reports_unseen_messages_online():
 
 
 def test_only_explicit_review_filenames_are_selectable():
-  assert len(REVIEW_ALERTS) == len(REVIEW_FILENAMES) == 16
-  assert "01-engage-tizi.wav" in REVIEW_FILENAMES
-  assert "02-disengage-tizi.wav" in REVIEW_FILENAMES
+  assert len(REVIEW_ALERTS) == len(REVIEW_FILENAMES) == 14
+  assert not {"01-engage-tizi.wav", "02-disengage-tizi.wav"} & REVIEW_FILENAMES
+  assert {filename[:2] for filename in REVIEW_FILENAMES} == {
+    "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "12", "13", "14", "15",
+  }
   assert not {"engage.wav", "disengage.wav", "warning_immediate.wav", "warning_soft.wav", "../warning_soft.wav"} & REVIEW_FILENAMES

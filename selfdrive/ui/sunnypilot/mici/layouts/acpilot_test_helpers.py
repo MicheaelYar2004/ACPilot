@@ -5,9 +5,7 @@ MAX_TELEMETRY_AGE = 2.0
 
 REVIEW_ALERTS = (
   ("Engage", "01-engage.wav"),
-  ("Engage (Tizi)", "01-engage-tizi.wav"),
   ("Disengage", "02-disengage.wav"),
-  ("Disengage (Tizi)", "02-disengage-tizi.wav"),
   ("Engagement refused", "03-engagement-refused.wav"),
   ("General notification", "04-general-notification.wav"),
   ("Steering unavailable", "05-steering-temporarily-unavailable.wav"),
