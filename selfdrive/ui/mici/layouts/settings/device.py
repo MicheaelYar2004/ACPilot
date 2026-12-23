@@ -287,7 +287,7 @@ class UpdateOpenpilotBigButton(BigButton):
 
 
 class DeviceLayoutMici(NavScroller):
-  def __init__(self):
+  def __init__(self, sound_test_callback: Callable[[], None] | None = None):
     super().__init__()
 
     self._fcc_dialog: HtmlModal | None = None
@@ -338,9 +338,13 @@ class DeviceLayoutMici(NavScroller):
     terms_btn = BigButton("terms &\nconditions", "", gui_app.texture("icons_mici/settings/device/info.png", 64, 64))
     terms_btn.set_click_callback(lambda: gui_app.push_widget(ReviewTermsPage()))
 
+    device_widgets = [DeviceInfoLayoutMici(), UpdateOpenpilotBigButton()]
+    if sound_test_callback is not None:
+      sound_test_btn = BigButton("Sound Test", "")
+      sound_test_btn.set_click_callback(sound_test_callback)
+      device_widgets.append(sound_test_btn)
     self._scroller.add_widgets([
-      DeviceInfoLayoutMici(),
-      UpdateOpenpilotBigButton(),
+      *device_widgets,
       PairBigButton(),
       review_training_guide_btn,
       driver_cam_btn,
