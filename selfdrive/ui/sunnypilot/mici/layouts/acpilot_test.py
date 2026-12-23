@@ -5,17 +5,25 @@ and does not simulate a driving event.
 """
 import subprocess
 import sys
+import pyray as rl
 from pathlib import Path
 
 from openpilot.common.basedir import BASEDIR
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton
-from openpilot.selfdrive.ui.sunnypilot.mici.layouts.acpilot_test_helpers import REVIEW_ALERTS, preview_allowed, topic_state
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.acpilot_test_helpers import REVIEW_ALERTS, preview_allowed, status_tone, topic_state
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.widgets.scroller import NavScroller
 
 REVIEW_DIR = Path(BASEDIR) / "selfdrive/assets/sounds"
 
+
+
+STATUS_COLORS = {
+  "online": rl.Color(105, 228, 137, 255),
+  "neutral": rl.Color(156, 163, 175, 255),
+  "fault": rl.Color(255, 107, 107, 255),
+}
 
 
 class StatusTile(BigButton):
@@ -32,6 +40,29 @@ class StatusTile(BigButton):
       value = "Unknown"
     if self.get_value() != value:
       self.set_value(value)
+
+  def _render(self, _):
+    # Passive tile: a solid colored outer shape gives a visible outline.
+    # Do not use BigButton's disabled-text tint, which obscures state colors.
+    color = STATUS_COLORS[status_tone(self.get_value())]
+    rect = self._rect
+    inset = 4
+    rl.draw_rectangle_rounded(rect, 0.4, 10, color)
+    inner = rl.Rectangle(rect.x + inset, rect.y + inset,
+                         max(0, rect.width - 2 * inset), max(0, rect.height - 2 * inset))
+    rl.draw_rectangle_rounded(inner, 0.4, 10, rl.Color(16, 18, 22, 255))
+
+    self._label.set_color(color)
+    self._sub_label.set_color(color)
+    label_x = rect.x + self.LABEL_HORIZONTAL_PADDING
+    label_y = rect.y + self.LABEL_VERTICAL_PADDING
+    width = self._width_hint()
+    label_rect = rl.Rectangle(label_x, label_y, width, rect.height - 2 * self.LABEL_VERTICAL_PADDING)
+    self._label.render(label_rect)
+    if self.value:
+      value_y = label_y + self._label.get_content_height(width)
+      value_h = max(0, rect.y + rect.height - self.LABEL_VERTICAL_PADDING - value_y)
+      self._sub_label.render(rl.Rectangle(label_x, value_y, width, value_h))
 
 
 def _topic(topic):
@@ -104,7 +135,7 @@ class AlertsLayout(NavScroller):
     super().__init__()
     self._preview = None
     self._stopping = False
-    self._message = BigButton("Audio preview", "Ignition off required")
+    self._message = BigButton("Audio preview", "Enable Offroad Mode")
     self._message.set_enabled(False)
     self._scroller.add_widget(self._message)
     for label, filename in REVIEW_ALERTS:
@@ -124,7 +155,15 @@ class AlertsLayout(NavScroller):
 
   def _allowed(self):
     return gui_app.get_active_widget() is self and preview_allowed(
-      ui_state.sm, ui_state.started, ui_state.ignition, ui_state.engaged)
+      ui_state.sm, ui_state.started, ui_state.ignition, ui_state.engaged,
+      offroad_mode=ui_state.always_offroad)
+
+  def _blocked_message(self):
+    if not ui_state.always_offroad:
+      return "Enable Offroad Mode"
+    if ui_state.started or ui_state.ignition or ui_state.engaged:
+      return "Ignition off required"
+    return "Waiting for safe state"
 
   def _play(self, filename):
     if not self._allowed() or self._preview is not None:
@@ -157,27 +196,17 @@ class AlertsLayout(NavScroller):
         self._preview = None
         self._stopping = False
     elif not self._allowed():
-      if self._message.get_value() != "Ignition off required":
-        self._message.set_value("Ignition off required")
-    elif self._message.get_value() == "Ignition off required":
+      reason = self._blocked_message()
+      if self._message.get_value() != reason:
+        self._message.set_value(reason)
+    elif self._message.get_value() in ("Enable Offroad Mode", "Ignition off required", "Waiting for safe state"):
       self._message.set_value("Select a sound to test")
 
   def show_event(self):
     super().show_event()
-    self._message.set_value("Select a sound to test" if self._allowed() else "Ignition off required")
+    self._message.set_value("Select a sound to test" if self._allowed() else self._blocked_message())
 
   def hide_event(self):
     self._stop()
     super().hide_event()
 
-
-class TestLayout(NavScroller):
-  def __init__(self):
-    super().__init__()
-    status = StatusLayout()
-    alerts = AlertsLayout()
-    status_button = BigButton("Status", "Read-only system state")
-    status_button.set_click_callback(lambda: gui_app.push_widget(status))
-    alerts_button = BigButton("Alerts", "Audition review sounds")
-    alerts_button.set_click_callback(lambda: gui_app.push_widget(alerts))
-    self._scroller.add_widgets([status_button, alerts_button])

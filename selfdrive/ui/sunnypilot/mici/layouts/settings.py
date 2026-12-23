@@ -7,11 +7,11 @@ See the LICENSE.md file in the root directory for more details.
 from openpilot.selfdrive.ui.mici.layouts.settings import settings as OP
 from openpilot.selfdrive.ui.mici.layouts.settings.settings import SettingsBigButton
 from openpilot.selfdrive.ui.mici.layouts.settings.device import DeviceLayoutMici
-from openpilot.selfdrive.ui.mici.widgets.button import BigCircleButton
+from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigCircleButton
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog, BigDialog
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.sunnylink import SunnylinkLayoutMici
 from openpilot.selfdrive.ui.sunnypilot.mici.layouts.models import ModelsLayoutMici
-from openpilot.selfdrive.ui.sunnypilot.mici.layouts.acpilot_test import TestLayout
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.acpilot_test import StatusLayout, AlertsLayout
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr
@@ -20,11 +20,28 @@ ICON_SIZE = 70
 BIG_ICON_SIZE = 110
 
 
+class ACpilotDeviceLayout(DeviceLayoutMici):
+  """Draft device diagnostics navigation; original device actions remain unchanged."""
+  def __init__(self):
+    super().__init__()
+    status_panel = StatusLayout()
+    sound_panel = AlertsLayout()
+    status_btn = BigButton("Status", "System information", scroll=True)
+    status_btn.set_click_callback(lambda: gui_app.push_widget(status_panel))
+    sound_btn = BigButton("Sound Tests", "Preview alerts", scroll=True)
+    sound_btn.set_click_callback(lambda: gui_app.push_widget(sound_panel))
+    # Keep existing device buttons in their original relative order.
+    items = self._scroller._items.copy()
+    items[2:2] = [status_btn, sound_btn]
+    self._scroller._items.clear()
+    self._scroller.add_widgets(items)
+
+
 class SettingsLayoutSP(OP.SettingsLayout):
   def __init__(self):
     OP.SettingsLayout.__init__(self)
 
-    device_panel = DeviceLayoutMici()
+    device_panel = ACpilotDeviceLayout()
     self._scroller._items[2].set_click_callback(lambda: gui_app.push_widget(device_panel))
 
     self.icon_offroad_enable = gui_app.texture("../../sunnypilot/selfdrive/assets/icons_mici/always_offroad.png", BIG_ICON_SIZE,
@@ -55,12 +72,7 @@ class SettingsLayoutSP(OP.SettingsLayout):
     self._disable_offroad_btn.set_click_callback(lambda: self._handle_always_offroad(False))
     self._disable_offroad_btn.set_visible(lambda: ui_state.always_offroad)
 
-    test_panel = TestLayout()
-    test_btn = SettingsBigButton("Test", "", gui_app.texture("icons_mici/settings/device/info.png", 64, 64))
-    test_btn.set_click_callback(lambda: gui_app.push_widget(test_panel))
-
     items = self._scroller._items.copy()
-    items.append(test_btn)
 
     items.insert(1, sunnylink_btn)
     items.insert(2, models_btn)
