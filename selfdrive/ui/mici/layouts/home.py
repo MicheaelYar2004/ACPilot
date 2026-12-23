@@ -130,6 +130,9 @@ class MiciHomeLayout(Widget):
     super().__init__()
     self._on_settings_click: Callable | None = None
     self._on_alerts_click: Callable | None = None
+    self._on_alert_test: Callable | None = None
+    self._alert_test_available: Callable[[], bool] | None = None
+    self._alert_test_rect = None
     self._alert_count_callback: Callable[[], int] | None = None
 
     self._mouse_down_t: None | float = None
@@ -193,7 +196,11 @@ class MiciHomeLayout(Widget):
 
   def set_callbacks(self, on_settings: Callable | None = None, on_alerts: Callable | None = None,
                     alert_count_callback: Callable[[], int] | None = None,
-                    max_severity_callback: Callable[[], int | None] | None = None):
+                    max_severity_callback: Callable[[], int | None] | None = None,
+                    on_alert_test: Callable | None = None,
+                    alert_test_available: Callable[[], bool] | None = None):
+    self._on_alert_test = on_alert_test
+    self._alert_test_available = alert_test_available
     self._on_settings_click = on_settings
     self._on_alerts_click = on_alerts
     self._alert_count_callback = alert_count_callback
@@ -206,6 +213,11 @@ class MiciHomeLayout(Widget):
       if has_alerts and relative_x > self.rect.width - ALERTS_ZONE_WIDTH:
         if self._on_alerts_click:
           self._on_alerts_click()
+      elif (self._alert_test_rect is not None and self._on_alert_test
+            and self._alert_test_available and self._alert_test_available()
+            and self._alert_test_rect.x <= mouse_pos.x <= self._alert_test_rect.x + self._alert_test_rect.width
+            and self._alert_test_rect.y <= mouse_pos.y <= self._alert_test_rect.y + self._alert_test_rect.height):
+        self._on_alert_test()
       elif self._on_settings_click:
         self._on_settings_click()
     self._did_long_press = False
@@ -277,3 +289,20 @@ class MiciHomeLayout(Widget):
     self._alerts_pill.set_position(self.rect.x + self.rect.width - self._alerts_pill.rect.width - HOME_PADDING,
                                    self.rect.y + self.rect.height - self._alerts_pill.rect.height)
     self._alerts_pill.render()
+
+    # Use the otherwise empty right side of the bottom row. Real alerts
+    # and native status icons always take precedence over the shortcut.
+    self._alert_test_rect = None
+    if (self._on_alert_test and self._alert_test_available and self._alert_test_available()
+        and not (self._alert_count_callback and self._alert_count_callback() > 0)):
+      visible = [w for w in self._status_bar_layout.widgets if w.is_visible]
+      used_width = sum(w.rect.width for w in visible) + 18 * max(0, len(visible) - 1)
+      width, height = 152, 44
+      x = self.rect.x + self.rect.width - HOME_PADDING - width
+      y = self.rect.y + self.rect.height - height - 2
+      if x >= footer_rect.x + used_width + 8:
+        self._alert_test_rect = rl.Rectangle(x, y, width, height)
+        rl.draw_rectangle_rounded(self._alert_test_rect, 0.32, 8, rl.Color(47, 50, 57, 255))
+        gui_label(self._alert_test_rect, "ALERT TESTS", font_size=21,
+                  alignment=rl.GuiTextAlignment.TEXT_ALIGN_CENTER,
+                  alignment_vertical=rl.GuiTextAlignmentVertical.TEXT_ALIGN_MIDDLE)
