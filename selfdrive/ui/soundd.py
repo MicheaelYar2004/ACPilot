@@ -145,10 +145,14 @@ class Soundd(QuietMode):
       sound_data = self.loaded_sounds[self.current_alert]
       written_frames = 0
 
-      current_sound_frame = self.current_sound_frame % len(sound_data)
-      loops = self.current_sound_frame // len(sound_data)
-
-      while written_frames < frames and (num_loops is None or loops < num_loops):
+      while written_frames < frames:
+        # Recompute both cursor and completed plays for EACH copied segment.
+        # A PortAudio buffer can cross the end of a sample, including
+        # multiple times for a short sample. Do not replay its tail.
+        current_sound_frame = self.current_sound_frame % len(sound_data)
+        loops = self.current_sound_frame // len(sound_data)
+        if num_loops is not None and loops >= num_loops:
+          break  # Keep the unwritten remainder of the buffer silent.
         available_frames = sound_data.shape[0] - current_sound_frame
         frames_to_write = min(available_frames, frames - written_frames)
         ret[written_frames:written_frames+frames_to_write] = sound_data[current_sound_frame:current_sound_frame+frames_to_write]
@@ -163,7 +167,8 @@ class Soundd(QuietMode):
     data_out[:frames, 0] = self.get_sound_data(frames)
 
   def update_alert(self, new_alert):
-    current_alert_played_once = self.current_alert == AudibleAlert.none or self.current_sound_frame > len(self.loaded_sounds[self.current_alert])
+    # A correctly bounded one-shot stops exactly at the end of its file.
+    current_alert_played_once = self.current_alert == AudibleAlert.none or self.current_sound_frame >= len(self.loaded_sounds[self.current_alert])
     if self.current_alert != new_alert and (new_alert != AudibleAlert.none or current_alert_played_once):
       if new_alert == AudibleAlert.warningImmediate:
         self.ramp_start_volume = self.current_volume
