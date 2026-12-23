@@ -80,6 +80,14 @@ def _gps_status():
   return "Unknown / no data"
 
 
+def _firehose_status():
+  """Mirror the original Firehose network-status indicator without writes or API calls."""
+  if _topic("deviceState") != "Online":
+    return "Unknown"
+  state = ui_state.sm["deviceState"]
+  return "On" if not state.networkMetered and state.networkType != 0 else "Off"
+
+
 class StatusLayout(NavScroller):
   def __init__(self):
     super().__init__()
@@ -95,6 +103,7 @@ class StatusLayout(NavScroller):
       StatusTile("Storage free", lambda: _device_value("freeSpacePercent", lambda v: f"{v:.1f}%")),
       StatusTile("Thermal status", lambda: _device_value("thermalStatus", str)),
       StatusTile("Network type", lambda: _device_value("networkType", str)),
+      StatusTile("Firehose", _firehose_status),
       StatusTile("SunnyLink", lambda: "Enabled / backend unknown" if ui_state.sunnylink_enabled else "Disabled"),
     ])
 
