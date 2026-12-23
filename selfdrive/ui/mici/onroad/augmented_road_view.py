@@ -14,6 +14,7 @@ from openpilot.system.ui.lib.application import FontWeight, gui_app, MousePos, M
 from openpilot.system.ui.widgets.label import UnifiedLabel
 from openpilot.system.ui.widgets import Widget
 from openpilot.common.filter_simple import BounceFilter
+from openpilot.common.swaglog import cloudlog
 from openpilot.common.transformations.camera import DEVICE_CAMERAS, DeviceCameraConfig, view_frame_from_device_frame
 from openpilot.common.transformations.orientation import rot_from_euler
 from enum import IntEnum
@@ -146,6 +147,8 @@ class AugmentedRoadView(CameraView):
     self._cached_matrix: np.ndarray | None = None
     self._content_rect = rl.Rectangle()
     self._last_click_time = 0.0
+    self._acpilot_hud = None
+    self._acpilot_hud_failed = False
 
     # Bookmark icon with swipe gesture
     self._bookmark_icon = BookmarkIcon(bookmark_callback)
@@ -221,6 +224,20 @@ class AugmentedRoadView(CameraView):
     rl.draw_texture_ex(self._fade_texture, rl.Vector2(self._content_rect.x, self._content_rect.y), 0.0, 1.0, rl.WHITE)
 
     alert_to_render, not_animating_out = self._alert_renderer.will_render()
+
+    # Supplemental read-only overlay. Render BEFORE all native driver, alert and
+    # HUD renderers; it must not obscure or replace any original warning.
+    if gui_app.sunnypilot_ui() and not self._acpilot_hud_failed:
+      try:
+        if self._acpilot_hud is None:
+          from openpilot.selfdrive.ui.sunnypilot.mici.onroad.acpilot_hud import ACpilotHud
+          self._acpilot_hud = ACpilotHud()
+        self._acpilot_hud.render(self._content_rect, ui_state, alert_to_render,
+                                 self._hud_renderer, self._driver_state_renderer)
+      except Exception:
+        # An optional cosmetic feature must not interrupt the original HUD.
+        self._acpilot_hud_failed = True
+        cloudlog.exception("ACpilot supplemental HUD unavailable; keeping original HUD")
 
     # Hide DMoji when disengaged unless AlwaysOnDM is enabled
     should_draw_dmoji = (not self._hud_renderer.drawing_top_icons() and
