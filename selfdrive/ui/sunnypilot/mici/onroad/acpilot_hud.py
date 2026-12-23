@@ -17,6 +17,9 @@ from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 
 
+COURSE_FONT_SIZE = 34
+COURSE_WEIGHT_OFFSET = 0.65
+
 DIRECTIONS = (
   "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
   "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW",
@@ -43,8 +46,9 @@ def _clear_view(state, alert, bsm, now):
     return False
   try:
     ss, cs = sm["selfdriveState"], sm["carState"]
-    return (ss.alertSize == 0 and not cs.leftBlindspot and not cs.rightBlindspot
-            and not cs.leftBlinker and not cs.rightBlinker)
+    # Ordinary turn signals are not alerts. The native turn/BSM
+    # indication is drawn later; actual blind-spot warnings still win.
+    return ss.alertSize == 0 and not cs.leftBlindspot and not cs.rightBlindspot
   except (AttributeError, KeyError, TypeError, ValueError):
     return False
 
@@ -123,6 +127,10 @@ def _gps_course(state, now):
 
 class ACpilotHud:
   def __init__(self):
+    # Per-drive cache only. A stationary GPS receiver cannot establish
+    # current vehicle heading from course over ground.
+    self._course_drive = None
+    self._last_course = None
     self._font_bold = gui_app.font(FontWeight.BOLD)
     self._font_regular = gui_app.font(FontWeight.ROMAN)
     # Reuse the same stock textures used by the native MICI HUD.
@@ -134,37 +142,76 @@ class ACpilotHud:
     bounds = measure_text_cached(font, text, size)
     rl.draw_text_ex(font, text, rl.Vector2(center_x - bounds.x / 2, y), size, 0, color)
 
+  def _course_text(self, text, center_x, y, color):
+    # The native MICI fonts include Inter Bold, but no heavier weight.
+    # A subpixel second pass adds a restrained amount of stroke weight.
+    self._text(self._font_bold, text, COURSE_FONT_SIZE,
+               center_x - COURSE_WEIGHT_OFFSET / 2, y, color)
+    self._text(self._font_bold, text, COURSE_FONT_SIZE,
+               center_x + COURSE_WEIGHT_OFFSET / 2, y, color)
+
   @staticmethod
   def _overlaps(a, b):
     return (b is not None and a.x < b.x + b.width and a.x + a.width > b.x and
             a.y < b.y + b.height and a.y + a.height > b.y)
 
-  def _draw_course(self, rect, course, avoid=None):
-    # At a stop or without a reliable fix, keep the two locations visible
-    # with explicit unavailable values rather than inventing a heading.
-    available = course is not None
-    direction, degrees = course if available else ("--", "---°")
-    size = 30
-    # Keep both readings equally large. Leave space for the native bottom
-    # torque arc, side panel, and clipped/rounded camera edges.
+  def _course_reading(self, state, now):
+    """Use current good course in motion, explicitly mark cached course at rest."""
+    if not state.started:
+      self._course_drive = None
+      self._last_course = None
+      return None, False
+    if self._course_drive != state.started_frame:
+      self._course_drive = state.started_frame
+      self._last_course = None
+    if not _fresh(state.sm, "carState", state.started_frame, now):
+      return None, False
+    try:
+      cs = state.sm["carState"]
+      speed = float(cs.vEgo)
+      if not math.isfinite(speed):
+        return None, False
+      if cs.standstill and abs(speed) <= 0.2:
+        return self._last_course, self._last_course is not None
+      # At very low speeds do not treat a lingering GPS bearing as current.
+      if cs.standstill or speed < 2.0:
+        return None, False
+      course = _gps_course(state, now)
+      if course is not None:
+        self._last_course = course
+      return course, False
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+      return None, False
+
+  def _course_box(self, rect, course, cached):
+    direction, degrees = course if course is not None else ("--", "---°")
+    size = COURSE_FONT_SIZE
     width = max(measure_text_cached(self._font_bold, value, size).x
-                for value in ("NNW", "000°")) + 16
-    if width > rect.width * 0.33:
+                for value in (*DIRECTIONS, "000°", "888°", direction, degrees)) + 18
+    if width > rect.width * 0.34:
+      return None
+    line_height = max(measure_text_cached(self._font_bold, value, size).y
+                      for value in (direction, degrees))
+    last_height = measure_text_cached(self._font_regular, "LAST", 12).y + 2 if cached else 0
+    return rl.Rectangle(rect.x + rect.width - width - 16, rect.y + 8,
+                        width, 2 * line_height + 9 + last_height)
+
+  def _draw_course(self, rect, course, cached, box, avoid=None):
+    # Direction and degrees occupy one top-right block. Cached readings
+    # remain gray and labeled LAST, never presented as a live heading.
+    if box is None or self._overlaps(box, avoid):
       return
-    x = rect.x + rect.width - width - 20
-    degree_height = measure_text_cached(self._font_bold, degrees, size).y
-    direction_height = measure_text_cached(self._font_bold, direction, size).y
-    top = rl.Rectangle(x, rect.y + 12, width, degree_height + 20)
-    bottom = rl.Rectangle(x, rect.y + rect.height - direction_height - 58, width, direction_height + 8)
-    color = rl.WHITE if available else rl.Color(175, 175, 175, 255)
-    for box, value, heading in ((top, degrees, True), (bottom, direction, False)):
-      if self._overlaps(box, avoid):
-        continue
-      rl.draw_rectangle_rounded(box, 0.25, 8, rl.Color(0, 0, 0, 155))
-      self._text(self._font_bold, value, size, x + width / 2, box.y + 2, color)
-      if heading:
-        self._text(self._font_regular, "GPS" if available else "GPS N/A", 12,
-                   x + width / 2, box.y + degree_height + 3, color)
+    direction, degrees = course if course is not None else ("--", "---°")
+    size = COURSE_FONT_SIZE
+    color = rl.WHITE if course is not None and not cached else rl.Color(175, 175, 175, 255)
+    cx = box.x + box.width / 2
+    line_height = max(measure_text_cached(self._font_bold, value, size).y
+                      for value in (direction, degrees))
+    rl.draw_rectangle_rounded(box, 0.25, 8, rl.Color(0, 0, 0, 155))
+    self._course_text(direction, cx, box.y + 2, color)
+    self._course_text(degrees, cx, box.y + line_height + 3, color)
+    if cached:
+      self._text(self._font_regular, "LAST", 12, cx, box.y + 2 * line_height + 4, color)
 
   def _draw_vision_status(self, rect, hud, dm_renderer, status, avoid=None):
     # Keep the native driver warning, active cone, and top-icon priority.
@@ -190,8 +237,11 @@ class ACpilotHud:
     label = "STBY" if status == "standby" else "VISION OFF"
     self._text(self._font_regular, label, 11, dx + 70, dy + 9, grey)
     red = rl.Color(255, 64, 64, 255)
-    rl.draw_line_ex(rl.Vector2(dx + 61, dy + 36), rl.Vector2(dx + 75, dy + 50), 4, red)
-    rl.draw_line_ex(rl.Vector2(dx + 75, dy + 36), rl.Vector2(dx + 61, dy + 50), 4, red)
+    # In manual standby place the X on the lower-right of the person.
+    # Keep the adjacent indicator for the independent wheel-touch policy.
+    x1, x2 = (40, 54) if status == "standby" else (61, 75)
+    rl.draw_line_ex(rl.Vector2(dx + x1, dy + 36), rl.Vector2(dx + x2, dy + 50), 4, red)
+    rl.draw_line_ex(rl.Vector2(dx + x2, dy + 36), rl.Vector2(dx + x1, dy + 50), 4, red)
 
   def _draw_manual_indicators(self, rect, hud, angle):
     # Wheel reads the actual measured angle. The assistance-torque arc
@@ -225,7 +275,7 @@ class ACpilotHud:
       self._text(self._font_regular, "ASSIST OFF", 10, cx,
                  rect.y + rect.height - offset_y - height - 13, grey)
 
-  def _draw_manual(self, rect, hud, angle):
+  def _draw_manual(self, rect, hud, angle, course_box):
     # Dimming applies to the view below native overlays only; never change
     # the physical screen brightness or the native visual-alert renderer.
     rl.draw_rectangle_rec(rect, rl.Color(0, 0, 0, 42))
@@ -242,9 +292,24 @@ class ACpilotHud:
     subtitle_size = measure_text_cached(self._font_regular, subtitle, 16)
     width = max(title_size.x, subtitle_size.x) + 28
     height = title_size.y + subtitle_size.y + 17
-    center_y = rect.y + rect.height * 0.43
+    center_y = rect.y + rect.height * 0.49
     x, y = center_x - width / 2, center_y - height / 2
     label_rect = rl.Rectangle(x, y, width, height)
+    # Leave the enlarged course block unobstructed. Prefer a slight
+    # horizontal adjustment when there is room below the DM icon; on
+    # narrower layouts try below the course, without covering the arc.
+    if self._overlaps(label_rect, course_box):
+      left_x = course_box.x - width - 6
+      if left_x >= rect.x + 12 and y >= rect.y + 74:
+        x = left_x
+        center_x = x + width / 2
+        label_rect = rl.Rectangle(x, y, width, height)
+      else:
+        below = course_box.y + course_box.height + 4
+        if below + height <= rect.y + rect.height - 64:
+          y = below
+          label_rect = rl.Rectangle(x, y, width, height)
+
     rl.draw_rectangle_rounded(label_rect, 0.25, 8, rl.Color(0, 0, 0, 170))
     self._text(self._font_bold, title, size, center_x, y + 6, rl.WHITE)
     self._text(self._font_regular, subtitle, 16, center_x, y + 6 + title_size.y, rl.WHITE)
@@ -253,14 +318,17 @@ class ACpilotHud:
     return label_rect
 
   def render(self, rect, state, alert, hud, dm_renderer):
+    now = time.monotonic()
+    # Remember valid courses even when an alert temporarily owns the view.
+    course, cached = self._course_reading(state, now)
     # Fail closed on small or interrupted camera layouts.
     if rect.width < 360 or rect.height < 180:
       return
-    now = time.monotonic()
     bsm = hud._has_blind_spot_detected()
     if not _clear_view(state, alert, bsm, now):
       return
 
+    course_box = self._course_box(rect, course, cached)
     label_rect = None
     manual = _fully_disengaged(state, now)
     if manual:
@@ -270,8 +338,7 @@ class ACpilotHud:
           angle = None
       except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
         angle = None
-      label_rect = self._draw_manual(rect, hud, angle)
+      label_rect = self._draw_manual(rect, hud, angle, course_box)
     self._draw_vision_status(rect, hud, dm_renderer, _dm_overlay_status(state, now, manual), avoid=label_rect)
-    # Retain the GPS direction during ordinary engaged views; no change to
-    # the native rainbow path, control mode, or existing status indicators.
-    self._draw_course(rect, _gps_course(state, now), avoid=label_rect)
+    # Retain course in both modes, with native warning priority unchanged.
+    self._draw_course(rect, course, cached, course_box, avoid=label_rect)
