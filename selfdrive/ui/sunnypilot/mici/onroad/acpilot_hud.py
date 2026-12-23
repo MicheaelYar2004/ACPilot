@@ -66,17 +66,37 @@ def _fully_disengaged(state, now):
     return False
 
 
-def _vision_dm_inactive(state, now):
-  """An X means the vision policy is inactive, not all monitoring is off."""
+def _enum_ordinal(value):
+  """Normalize a Cap'n Proto dynamic enum or a synthetic/ordinal value."""
+  value = getattr(value, "raw", getattr(value, "value", value))
+  return int(value)
+
+
+def _dm_overlay_status(state, now, fully_disengaged):
+  """Label standby/vision status without changing the monitoring policy."""
   sm = state.sm
-  if state.always_on_dm or not _fresh(sm, "driverMonitoringState", state.started_frame, now):
-    return False
+  if not _fresh(sm, "driverMonitoringState", state.started_frame, now):
+    return "unknown" if fully_disengaged else None
   try:
     dm = sm["driverMonitoringState"]
-    return (not dm.alwaysOn and not dm.lockout and dm.alertLevel == 0 and
-            dm.activePolicy == log.DriverMonitoringState.MonitoringPolicy.wheeltouch)
-  except (AttributeError, KeyError, TypeError, ValueError):
-    return False
+    if (dm.lockout or dm.alwaysOnLockout or
+        _enum_ordinal(dm.alertLevel) != _enum_ordinal(log.DriverMonitoringState.AlertLevel.none)):
+      return None  # Never present standby over an active monitoring warning.
+    policy = _enum_ordinal(dm.activePolicy)
+    vision = _enum_ordinal(log.DriverMonitoringState.MonitoringPolicy.vision)
+    wheeltouch = _enum_ordinal(log.DriverMonitoringState.MonitoringPolicy.wheeltouch)
+    if policy not in (vision, wheeltouch):
+      return "unknown" if fully_disengaged else None
+    # In the matching monitoring policy, awareness is reset when assistance
+    # is fully off and always-on enforcement is disabled. The selected policy
+    # may remain vision, so checking policy alone misses this standby case.
+    if fully_disengaged and not state.always_on_dm and not dm.alwaysOn:
+      return "standby"
+    if policy == wheeltouch:
+      return "wheeltouch"
+    return None  # Native active vision indication stays authoritative.
+  except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+    return "unknown" if fully_disengaged else None
 
 
 def _gps_course(state, now):
@@ -120,9 +140,10 @@ class ACpilotHud:
             a.y < b.y + b.height and a.y + a.height > b.y)
 
   def _draw_course(self, rect, course, avoid=None):
-    if course is None:
-      return
-    direction, degrees = course
+    # At a stop or without a reliable fix, keep the two locations visible
+    # with explicit unavailable values rather than inventing a heading.
+    available = course is not None
+    direction, degrees = course if available else ("--", "---°")
     size = 30
     # Keep both readings equally large. Leave space for the native bottom
     # torque arc, side panel, and clipped/rounded camera edges.
@@ -135,33 +156,39 @@ class ACpilotHud:
     direction_height = measure_text_cached(self._font_bold, direction, size).y
     top = rl.Rectangle(x, rect.y + 12, width, degree_height + 20)
     bottom = rl.Rectangle(x, rect.y + rect.height - direction_height - 58, width, direction_height + 8)
-    for box, value in ((top, degrees), (bottom, direction)):
+    color = rl.WHITE if available else rl.Color(175, 175, 175, 255)
+    for box, value, heading in ((top, degrees, True), (bottom, direction, False)):
       if self._overlaps(box, avoid):
         continue
       rl.draw_rectangle_rounded(box, 0.25, 8, rl.Color(0, 0, 0, 155))
-      self._text(self._font_bold, value, size, x + width / 2, box.y + 2, rl.WHITE)
-      if value == degrees:
-        self._text(self._font_regular, "GPS", 12, x + width / 2, box.y + degree_height + 3,
-                   rl.Color(215, 215, 215, 255))
+      self._text(self._font_bold, value, size, x + width / 2, box.y + 2, color)
+      if heading:
+        self._text(self._font_regular, "GPS" if available else "GPS N/A", 12,
+                   x + width / 2, box.y + degree_height + 3, color)
 
-  def _draw_vision_status(self, rect, hud, dm_renderer, inactive_camera_dm, avoid=None):
-    # Preserve native status and top-icon priority. A red X means only
-    # the camera-based vision policy is confirmed inactive; wheel-touch
-    # monitoring may remain active. Never substitute for an active DMoji.
-    if (not inactive_camera_dm or getattr(dm_renderer, "effective_active", True) or
-        hud.drawing_top_icons()):
+  def _draw_vision_status(self, rect, hud, dm_renderer, status, avoid=None):
+    # Keep the native driver warning, active cone, and top-icon priority.
+    if status is None or hud.drawing_top_icons():
+      return
+    dm_alpha = getattr(getattr(dm_renderer, "_fade_filter", None), "x", 1)
+    # When a previously-active native icon is still fading, do not draw
+    # a contradictory indication. In manual standby the native renderer
+    # can retain its vision policy flag even after the icon has faded.
+    if getattr(dm_renderer, "effective_active", True) and dm_alpha > 0.03:
       return
     dx, dy = rect.x + 16, rect.y + 10
     area = rl.Rectangle(dx, dy, 78, 60)
     if self._overlaps(area, avoid):
       return
     grey = rl.Color(172, 172, 172, 225)
-    dm_alpha = getattr(getattr(dm_renderer, "_fade_filter", None), "x", 1)
     if dm_alpha <= 0.03:
       rl.draw_texture_ex(self._dm_background, rl.Vector2(dx, dy), 0.0, 1.0, rl.Color(170, 170, 170, 175))
       rl.draw_texture_ex(self._dm_person, rl.Vector2(dx + 4, dy + 4), 0.0, 1.0, grey)
-    # Draw just beside (not over) the native 60px face icon, so subsequent
-    # native rendering cannot paint over the X.
+    if status == "unknown":
+      self._text(self._font_bold, "?", 20, dx + 68, dy + 32, grey)
+      return
+    label = "STBY" if status == "standby" else "VISION OFF"
+    self._text(self._font_regular, label, 11, dx + 70, dy + 9, grey)
     red = rl.Color(255, 64, 64, 255)
     rl.draw_line_ex(rl.Vector2(dx + 61, dy + 36), rl.Vector2(dx + 75, dy + 50), 4, red)
     rl.draw_line_ex(rl.Vector2(dx + 75, dy + 36), rl.Vector2(dx + 61, dy + 50), 4, red)
@@ -235,7 +262,8 @@ class ACpilotHud:
       return
 
     label_rect = None
-    if _fully_disengaged(state, now):
+    manual = _fully_disengaged(state, now)
+    if manual:
       try:
         angle = float(state.sm["carState"].steeringAngleDeg)
         if not math.isfinite(angle):
@@ -243,7 +271,7 @@ class ACpilotHud:
       except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
         angle = None
       label_rect = self._draw_manual(rect, hud, angle)
-    self._draw_vision_status(rect, hud, dm_renderer, _vision_dm_inactive(state, now), avoid=label_rect)
+    self._draw_vision_status(rect, hud, dm_renderer, _dm_overlay_status(state, now, manual), avoid=label_rect)
     # Retain the GPS direction during ordinary engaged views; no change to
     # the native rainbow path, control mode, or existing status indicators.
     self._draw_course(rect, _gps_course(state, now), avoid=label_rect)
