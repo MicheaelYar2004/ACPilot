@@ -19,16 +19,15 @@ SELECTED_AUDIO_TESTS = (
   ("Soft takeover", "warning_soft.wav", "Mapped file", "Soft takeover"),
   ("Emergency takeover", "warning_immediate.wav", "Mapped file", "Emergency takeover"),
   ("Driver distracted", "prompt_distracted.wav", "Mapped file", "Driver distracted"),
-  ("Green light", "green_light.wav", "Preview only", "Green light"),
-  ("Lead departure", "lead_departure.wav", "Preview only", "Lead departure"),
+  ("Green light", "green_light.wav", "Mapped file", "Green light"),
+  ("Lead departure", "green_light.wav", "Shared chime", "Lead departure"),
   ("Speed-limit confirm", "prompt_single_low.wav", "Mapped file", "Speed-limit confirm"),
   ("Speed-limit adjust", "prompt_single_high.wav", "Mapped file", "Speed-limit adjust"),
   ("Lane departure", "lane_departure.wav", "Preview only", "Lane departure"),
 )
 
 CURRENT_AUDIO_TESTS = (
-  ("Green light (shared)", "prompt.wav", "Mapped file", "Green light"),
-  ("Lead departure (shared)", "prompt.wav", "Mapped file", "Lead departure"),
+  ("Lead departure (alt)", "lead_departure.wav", "Preview only", "Lead departure"),
   ("Lane departure (shared)", "prompt.wav", "Mapped file", "Lane departure"),
   ("Steering limit (shared)", "prompt.wav", "Mapped file", "Steering limit"),
   ("Steering unavailable: refused", "refuse.wav", "Mapped file", "Steering unavailable"),
@@ -57,16 +56,13 @@ def topic_state(sm, topic, now=None):
     return "Unknown"
 
 
-def preview_allowed(sm, started, ignition, engaged, now=None):
-  """Fail closed unless fresh telemetry confirms physical ignition is off.
+def parked_state_allowed(sm, started, ignition, engaged, now=None):
+  """Read-only entry guard: fresh physical ignition-off, idle controls."""
 
-  Preview playback must also have an idle stock sound daemon. No vehicle
-  commands, Params writes, alert events, or safety settings are involved.
-  """
   if started or ignition or engaged:
     return False
   now = time.monotonic() if now is None else now
-  if any(topic_state(sm, topic, now) != "Online" for topic in ("deviceState", "pandaStates", "managerState")):
+  if any(topic_state(sm, topic, now) != "Online" for topic in ("deviceState", "pandaStates")):
     return False
   try:
     if sm["deviceState"].started:
@@ -79,6 +75,19 @@ def preview_allowed(sm, started, ignition, engaged, now=None):
           or panda.controlsAllowed or panda.controlsAllowedLateral or panda.controlsAllowedLongitudinal
           or panda.heartbeatLost or str(panda.faultStatus) != "none" or len(panda.faults)):
         return False
+    return True
+  except (AttributeError, KeyError, TypeError, ValueError):
+    return False
+
+
+def preview_allowed(sm, started, ignition, engaged, now=None):
+  """Playback also requires fresh manager telemetry and idle stock soundd."""
+  now = time.monotonic() if now is None else now
+  if not parked_state_allowed(sm, started, ignition, engaged, now):
+    return False
+  if topic_state(sm, "managerState", now) != "Online":
+    return False
+  try:
     soundd = [p for p in sm["managerState"].processes if p.name == "soundd"]
     return len(soundd) == 1 and not soundd[0].running and not soundd[0].shouldBeRunning
   except (AttributeError, KeyError, TypeError, ValueError):

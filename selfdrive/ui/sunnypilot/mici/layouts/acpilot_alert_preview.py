@@ -11,7 +11,7 @@ import time
 import pyray as rl
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton
-from openpilot.selfdrive.ui.sunnypilot.mici.layouts.acpilot_test_helpers import REVIEW_ALERTS, REVIEW_SOURCE, REVIEW_SCENARIO, preview_allowed
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.acpilot_test_helpers import REVIEW_ALERTS, REVIEW_SOURCE, REVIEW_SCENARIO, parked_state_allowed, preview_allowed
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
@@ -177,9 +177,9 @@ class ParkedQuickTestLayout(NavScroller):
     self._show_home = show_home
     self._simulation = AlertSimulationLayout(self._allowed)
 
-    note = BigButton("TEST MODE", "Ignition off only", scroll=True)
-    note.set_enabled(False)
-    self._scroller.add_widget(note)
+    self._note = BigButton("TEST MODE", "Waiting for audio service", scroll=True)
+    self._note.set_enabled(False)
+    self._scroller.add_widget(self._note)
     for label, filename in REVIEW_ALERTS:
       button = BigButton(label, REVIEW_SOURCE[label], scroll=True)
       button.set_enabled(lambda: self._allowed() and not self._simulation.busy)
@@ -188,10 +188,18 @@ class ParkedQuickTestLayout(NavScroller):
 
     gui_app.add_nav_stack_tick(self._tick)
 
-  def _allowed(self):
+  def _entry_allowed(self):
     try:
-      return (_parked() and preview_allowed(ui_state.sm, ui_state.started,
+      return (_parked() and parked_state_allowed(ui_state.sm, ui_state.started,
               ui_state.ignition, ui_state.engaged) and not self._blocked())
+    except Exception:
+      return False
+
+  def _allowed(self):
+    # Do not confuse navigating the parked list with permission to play audio.
+    try:
+      return (self._entry_allowed() and preview_allowed(ui_state.sm, ui_state.started,
+              ui_state.ignition, ui_state.engaged))
     except Exception:
       return False
 
@@ -204,15 +212,26 @@ class ParkedQuickTestLayout(NavScroller):
       self._simulation.tick()
       if not any(gui_app.widget_in_stack(w) for w in (self, self._simulation)):
         return
-      # The shortcut contains only tests, so close it on any unsafe or unknown state.
-      if not self._allowed():
-        self._simulation.stop()
-        if gui_app.widget_in_stack(self._base):
-          gui_app.pop_widgets_to(self._base, instant=True)
-          if _parked() and self._blocked():
-            self._show_real_alerts()
-          elif _parked():
-            self._show_home()
+      # Remain in the list if only soundd readiness is pending. Never leave
+      # a simulated alert active if playback permission disappears.
+      if self._entry_allowed():
+        ready = self._allowed()
+        message = "Select an alert" if ready else "Waiting for audio service"
+        if self._note.get_value() != message:
+          self._note.set_value(message)
+        if not ready:
+          self._simulation.stop()
+          if gui_app.widget_in_stack(self._simulation) and gui_app.widget_in_stack(self):
+            gui_app.pop_widgets_to(self, instant=True)
+        return
+      # Physical state unknown/unsafe or real alerts: close the whole menu.
+      self._simulation.stop()
+      if gui_app.widget_in_stack(self._base):
+        gui_app.pop_widgets_to(self._base, instant=True)
+        if _parked() and self._blocked():
+          self._show_real_alerts()
+        elif _parked():
+          self._show_home()
     except Exception:
       self._simulation.stop()
       cloudlog.exception("ACpilot parked quick test stopped")

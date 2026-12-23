@@ -1,6 +1,6 @@
 from types import SimpleNamespace as NS
 
-from openpilot.selfdrive.ui.sunnypilot.mici.layouts.acpilot_test_helpers import REVIEW_ALERTS, REVIEW_FILENAMES, preview_allowed, topic_state
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.acpilot_test_helpers import REVIEW_ALERTS, REVIEW_FILENAMES, parked_state_allowed, preview_allowed, topic_state
 
 
 class FakeSM(dict):
@@ -74,7 +74,7 @@ def test_status_never_reports_unseen_messages_online():
 
 
 def test_only_explicit_review_filenames_are_selectable():
-  assert len(REVIEW_ALERTS) == 21
+  assert len(REVIEW_ALERTS) == 20
   assert len(REVIEW_FILENAMES) == 14
   assert len({label for label, _ in REVIEW_ALERTS}) == len(REVIEW_ALERTS)
   assert REVIEW_FILENAMES == {
@@ -87,3 +87,30 @@ def test_only_explicit_review_filenames_are_selectable():
   assert all(not filename[:2].isdigit() and "/" not in filename and "\\" not in filename
              for filename in REVIEW_FILENAMES)
   assert "../warning_soft.wav" not in REVIEW_FILENAMES
+
+
+def test_entry_and_playback_have_distinct_readiness():
+  sm = FakeSM()
+  assert parked_state_allowed(sm, False, False, False, now=10.5)
+  for field in ("running", "shouldBeRunning"):
+    sm = FakeSM()
+    setattr(sm["managerState"].processes[0], field, True)
+    assert parked_state_allowed(sm, False, False, False, now=10.5)
+    assert not preview_allowed(sm, False, False, False, now=10.5)
+  sm = FakeSM()
+  sm.valid["managerState"] = False
+  assert parked_state_allowed(sm, False, False, False, now=10.5)
+  assert not preview_allowed(sm, False, False, False, now=10.5)
+  for field in ("deviceState", "pandaStates"):
+    sm = FakeSM()
+    sm.valid[field] = False
+    assert not parked_state_allowed(sm, False, False, False, now=10.5)
+  for flags in ((True, False, False), (False, True, False), (False, False, True)):
+    assert not parked_state_allowed(FakeSM(), *flags, now=10.5)
+
+
+def test_advisory_rows_follow_verified_shared_sound():
+  mapping = dict(REVIEW_ALERTS)
+  assert mapping["Green light"] == "green_light.wav"
+  assert mapping["Lead departure"] == "green_light.wav"
+  assert mapping["Lead departure (alt)"] == "lead_departure.wav"
