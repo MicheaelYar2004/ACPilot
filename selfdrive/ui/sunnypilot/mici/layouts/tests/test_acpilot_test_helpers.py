@@ -74,9 +74,16 @@ def test_status_never_reports_unseen_messages_online():
 
 
 def test_only_explicit_review_filenames_are_selectable():
-  assert len(REVIEW_ALERTS) == len(REVIEW_FILENAMES) == 13
-  assert not {"01-engage-tizi.wav", "02-disengage-tizi.wav", "10-forward-collision-warning.wav"} & REVIEW_FILENAMES
-  assert {filename[:2] for filename in REVIEW_FILENAMES} == {
-    "01", "02", "03", "04", "05", "06", "07", "08", "09", "12", "13", "14", "15",
+  assert len(REVIEW_ALERTS) == 21
+  assert len(REVIEW_FILENAMES) == 14
+  assert len({label for label, _ in REVIEW_ALERTS}) == len(REVIEW_ALERTS)
+  assert REVIEW_FILENAMES == {
+    "engage.wav", "disengage.wav", "refuse.wav", "prompt.wav",
+    "steering_unavailable.wav", "steering_limit.wav", "warning_soft.wav",
+    "warning_immediate.wav", "prompt_distracted.wav", "green_light.wav",
+    "lead_departure.wav", "prompt_single_low.wav", "prompt_single_high.wav",
+    "lane_departure.wav",
   }
-  assert not {"engage.wav", "disengage.wav", "warning_immediate.wav", "warning_soft.wav", "../warning_soft.wav"} & REVIEW_FILENAMES
+  assert all(not filename[:2].isdigit() and "/" not in filename and "\\" not in filename
+             for filename in REVIEW_FILENAMES)
+  assert "../warning_soft.wav" not in REVIEW_FILENAMES
