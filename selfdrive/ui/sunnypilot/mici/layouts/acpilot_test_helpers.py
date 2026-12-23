@@ -13,7 +13,6 @@ REVIEW_ALERTS = (
   ("Soft takeover", "07-soft-takeover-warning.wav"),
   ("Emergency takeover", "08-emergency-takeover.wav"),
   ("Driver distracted", "09-driver-distracted-unresponsive.wav"),
-  ("Forward collision", "10-forward-collision-warning.wav"),
   ("Green light", "12-green-light-notification.wav"),
   ("Speed-limit confirm", "13-speed-limit-confirmation.wav"),
   ("Speed-limit adjust", "14-speed-limit-adjustment.wav"),
