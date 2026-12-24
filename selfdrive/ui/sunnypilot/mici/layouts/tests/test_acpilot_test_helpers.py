@@ -74,7 +74,8 @@ def test_status_never_reports_unseen_messages_online():
 
 
 def test_only_explicit_review_filenames_are_selectable():
-  assert len(REVIEW_ALERTS) == 20
+  assert len(REVIEW_ALERTS) == 18
+  assert not {"Lane departure (shared)", "Steering limit (shared)"} & dict(REVIEW_ALERTS).keys()
   assert len(REVIEW_FILENAMES) == 14
   assert len({label for label, _ in REVIEW_ALERTS}) == len(REVIEW_ALERTS)
   assert REVIEW_FILENAMES == {
