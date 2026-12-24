@@ -29,8 +29,6 @@ SELECTED_AUDIO_TESTS = (
 
 CURRENT_AUDIO_TESTS = (
   ("Lead departure (alt)", "lead_departure.wav", "Preview only", "Lead departure"),
-  ("Lane departure (shared)", "prompt.wav", "Fallback comparison", "Lane departure"),
-  ("Steering limit (shared)", "prompt.wav", "Fallback comparison", "Steering limit"),
   ("Steering unavailable: refused", "refuse.wav", "Mapped file", "Steering unavailable"),
   ("Steering unavailable: soft", "warning_soft.wav", "Mapped file", "Soft takeover"),
   ("Steering unavailable: urgent", "warning_immediate.wav", "Mapped file", "Emergency takeover"),
