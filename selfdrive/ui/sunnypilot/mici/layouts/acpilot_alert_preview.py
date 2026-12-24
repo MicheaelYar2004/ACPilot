@@ -122,16 +122,28 @@ class AlertSimulationLayout(NavWidget):
     self.set_shown_callback(None)
     super().hide_event()
 
-  def _line(self, text, y, size, color, bold=False):
+  def _line(self, text, y, size, color, bold=False, max_width=.91):
     font = self._bold if bold else self._regular
     rect = self._rect
     size = max(1, int(min(size * rect.height / 240, rect.height * 0.17)))
     bounds = measure_text_cached(font, text, size)
-    if bounds.x > rect.width * 0.91:
-      size = max(1, int(size * rect.width * 0.91 / bounds.x))
+    if bounds.x > rect.width * max_width:
+      size = max(1, int(size * rect.width * max_width / bounds.x))
       bounds = measure_text_cached(font, text, size)
     rl.draw_text_ex(font, text, rl.Vector2(rect.x + (rect.width - bounds.x) / 2,
                     rect.y + y * rect.height), size, 0, color)
+
+  def _draw_warning_triangle(self, cx, cy, radius):
+    white = rl.WHITE
+    top = rl.Vector2(cx, cy - radius)
+    left = rl.Vector2(cx - radius, cy + radius * .78)
+    right = rl.Vector2(cx + radius, cy + radius * .78)
+    width = max(2, radius * .13)
+    for a, b in ((top, left), (left, right), (right, top)):
+      rl.draw_line_ex(a, b, width, white)
+    rl.draw_line_ex(rl.Vector2(cx, cy - radius * .34),
+                    rl.Vector2(cx, cy + radius * .18), width, white)
+    rl.draw_circle_v(rl.Vector2(cx, cy + radius * .48), width * .55, white)
 
   def _render(self, _):
     r = self._rect
@@ -158,8 +170,14 @@ class AlertSimulationLayout(NavWidget):
       rl.draw_rectangle_rounded(rl.Rectangle(r.x + r.width * .035, r.y + r.height * .32,
                                             r.width * .93, r.height * .45), .16, 8,
                                 rl.Color(*COLORS[tone], 255))
-      self._line(title, .39, 30, rl.WHITE, True)
-      self._line(detail, .59, 19, rl.WHITE)
+      warning = tone in ("caution", "critical")
+      text_width = .65 if warning else .87
+      if warning:
+        radius = min(r.width * .044, r.height * .075)
+        for side in (.11, .89):
+          self._draw_warning_triangle(r.x + r.width * side, r.y + r.height * .545, radius)
+      self._line(title.upper(), .39, 34, rl.WHITE, True, text_width)
+      self._line(detail, .59, 20, rl.WHITE, True, text_width)
       self._line("TAP TO STOP", .87, 18, rl.WHITE, True)
     else:
       labels = {"preparing": "Preparing test...", "complete": "TEST COMPLETE",
