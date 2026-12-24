@@ -31,6 +31,8 @@ ACPILOT_DEFAULTS = {
   "DeviceBootMode": 0,
   "QuietMode": False,
   "OnroadUploads": True,
+  "RecordFront": True,
+  "RecordAudio": True,
   "MaxTimeOffroad": 1800,
   "LanguageSetting": "en",
   "OpenpilotEnabledToggle": True,
