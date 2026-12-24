@@ -78,8 +78,15 @@ jobs:
           structs = car_pkg.structs
 
           cereal = namespace("cereal")
-          cereal.custom = capnp.load(str(baseline / "cereal/custom.capnp"),
-                                    imports=[str(baseline / "cereal")])
+          # Both source trees ship the same C++ schema annotation. The parser
+          # must import it once, so normalize only the test-only copy.
+          shared = candidate / "include/c++.capnp"
+          assert shared.read_bytes() == (baseline / "cereal/include/c++.capnp").read_bytes()
+          custom_source = (baseline / "cereal/custom.capnp").read_text()
+          assert custom_source.count('"./include/c++.capnp"') == 1
+          test_schema = root / "adapter_custom.capnp"
+          test_schema.write_text(custom_source.replace('"./include/c++.capnp"', '"/include/c++.capnp"'))
+          cereal.custom = capnp.load(str(test_schema), imports=[str(candidate)])
           custom = cereal.custom
           helpers = load("acpilot_helpers", baseline / "selfdrive/car/helpers.py")
 
