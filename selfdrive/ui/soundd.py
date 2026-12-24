@@ -40,6 +40,16 @@ AudibleAlertSP = custom.SelfdriveStateSP.AudibleAlert
 _ACPILOT_ADVISORY_SLOT = -1
 _ACPILOT_ADVISORY_TYPE = "e2eChime/permanent"
 
+# Offline-review candidate: the original winning event + audible class must
+# both match. Private slots are local to soundd, never serialized to cereal.
+_ACPILOT_EVENT_SOUNDS = {
+  "ldw/permanent": (-2, AudibleAlert.prompt, "lane_departure.wav"),
+  "steerTempUnavailableSilent/warning": (-3, AudibleAlert.prompt, "steering_unavailable.wav"),
+  "steerSaturated/warning": (-4, AudibleAlert.promptRepeat, "steering_limit.wav"),
+}
+_ACPILOT_SLOT_BASE = {slot: base for slot, base, _ in _ACPILOT_EVENT_SOUNDS.values()}
+
+
 
 sound_list_sp: dict[int, tuple[str, int | None, float]] = {
   # AudibleAlertSP, file name, play count (none for infinite)
@@ -63,6 +73,10 @@ sound_list: dict[int, tuple[str, int | None, float]] = {
   **sound_list_sp,
   _ACPILOT_ADVISORY_SLOT: ("green_light.wav", 1, MAX_VOLUME),
 }
+# Inherit the original sample count and volume, including the repeat policy.
+for _slot, _base, _file in _ACPILOT_EVENT_SOUNDS.values():
+  sound_list[_slot] = (_file, *sound_list[_base][1:])
+
 if HARDWARE.get_device_type() == "tizi":
   sound_list.update({
     AudibleAlert.engage: ("engage_tizi.wav", 1, MAX_VOLUME),
@@ -102,7 +116,7 @@ class Soundd(QuietMode):
     # Load all existing sounds exactly as before; the optional advisory
     # sound is loaded separately so a missing file cannot stop stock audio.
     for sound in sound_list:
-      if sound == _ACPILOT_ADVISORY_SLOT:
+      if sound == _ACPILOT_ADVISORY_SLOT or sound in _ACPILOT_SLOT_BASE:
         continue
       filename, play_count, volume = sound_list[sound]
 
@@ -115,6 +129,26 @@ class Soundd(QuietMode):
         self.loaded_sounds[sound] = np.frombuffer(wavefile.readframes(length), dtype=np.int16).astype(np.float32) / (2**16/2)
 
     self._load_optional_advisory()
+    for slot in _ACPILOT_SLOT_BASE:
+      self._load_optional_event_sound(slot)
+
+  def _load_optional_event_sound(self, slot):
+    # Missing, malformed or silent assets retain the original sample.
+    try:
+      with wave.open(BASEDIR + "/selfdrive/assets/sounds/" + sound_list[slot][0], 'r') as wav:
+        if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate(), wav.getcomptype()) != (1, 2, SAMPLE_RATE, "NONE"):
+          return
+        count = wav.getnframes()
+        if not 0 < count <= 5 * SAMPLE_RATE:
+          return
+        raw = wav.readframes(count)
+        if len(raw) != count * 2:
+          return
+      samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / (2**16/2)
+      if np.any(samples):
+        self.loaded_sounds[slot] = samples
+    except (OSError, EOFError, ValueError, wave.Error):
+      return
 
   def _load_optional_advisory(self):
     # Advisory only. A bad/missing file keeps the existing shared prompt.
@@ -140,7 +174,8 @@ class Soundd(QuietMode):
 
     ret = np.zeros(frames, dtype=np.float32)
 
-    if self.should_play_sound(self.current_alert):
+    # Quiet Mode still sees the original audible class, not a private slot.
+    if self.should_play_sound(_ACPILOT_SLOT_BASE.get(self.current_alert, self.current_alert)):
       num_loops = sound_list[self.current_alert][1]
       sound_data = self.loaded_sounds[self.current_alert]
       written_frames = 0
@@ -168,7 +203,18 @@ class Soundd(QuietMode):
 
   def update_alert(self, new_alert):
     # A correctly bounded one-shot stops exactly at the end of its file.
-    current_alert_played_once = self.current_alert == AudibleAlert.none or self.current_sound_frame >= len(self.loaded_sounds[self.current_alert])
+    # Preserve the stock first-cycle clear hold; a longer custom sample
+    # must not extend that hold beyond the original shared sample.
+    current_alert_played_once = self.current_alert == AudibleAlert.none
+    if not current_alert_played_once:
+      hold = len(self.loaded_sounds[self.current_alert])
+      if self.current_alert in _ACPILOT_SLOT_BASE:
+        base = _ACPILOT_SLOT_BASE[self.current_alert]
+        hold = min(hold, len(self.loaded_sounds[base]))
+        # A muted custom notice must not be replayed after it has cleared.
+        if not self.should_play_sound(base):
+          hold = 0
+      current_alert_played_once = self.current_sound_frame >= hold
     if self.current_alert != new_alert and (new_alert != AudibleAlert.none or current_alert_played_once):
       if new_alert == AudibleAlert.warningImmediate:
         self.ramp_start_volume = self.current_volume
@@ -189,6 +235,12 @@ class Soundd(QuietMode):
           _ACPILOT_ADVISORY_SLOT in self.loaded_sounds and
           self.current_alert != AudibleAlert.prompt):
         new_alert = _ACPILOT_ADVISORY_SLOT
+      if sm.valid['selfdriveState']:
+        route = _ACPILOT_EVENT_SOUNDS.get(state.alertType)
+        if route is not None:
+          slot, base, _ = route
+          if new_alert == base and slot in self.loaded_sounds:
+            new_alert = slot
       self.update_alert(new_alert)
     elif check_selfdrive_timeout_alert(sm):
       self.update_alert(AudibleAlert.warningImmediate)
