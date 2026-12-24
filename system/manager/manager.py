@@ -25,6 +25,43 @@ from openpilot.system.hardware import PC
 from openpilot.sunnypilot.system.params_migration import run_migration
 
 
+# ACpilot first-install preferences. Never overwrite a stored user setting.
+ACPILOT_DEFAULTS = {
+  "SunnylinkEnabled": True,
+  "DeviceBootMode": 0,
+  "QuietMode": False,
+  "OnroadUploads": True,
+  "MaxTimeOffroad": 1800,
+  "LanguageSetting": "en",
+  "OpenpilotEnabledToggle": True,
+  "IsLdwEnabled": True,
+  "AlwaysOnDM": False,
+  "IsMetric": False,
+  "LagdToggle": True,
+  "Mads": True,
+  "MadsMainCruiseAllowed": True,
+  "MadsUnifiedEngagementMode": True,
+  "MadsSteeringMode": 2,
+  "SpeedLimitMode": 2,
+  "SpeedLimitPolicy": 4,
+  "SpeedLimitOffsetType": 0,
+  "SpeedLimitValueOffset": 0,
+  "BlindSpot": True,
+  "TorqueBar": True,
+  "ShowTurnSignals": True,
+  "GreenLightAlert": True,
+  "LeadDepartAlert": True,
+  "RainbowMode": True,
+  "ShowAdvancedControls": True,
+}
+
+
+def apply_acpilot_defaults(params: Params) -> None:
+  for key, value in ACPILOT_DEFAULTS.items():
+    if params.get(key) is None:
+      params.put(key, value, block=True)
+
+
 def manager_init() -> None:
   save_bootlog()
 
@@ -53,6 +90,9 @@ def manager_init() -> None:
 
   if not PC:
     run_migration(params)
+
+  # Apply personal defaults before filling other unset parameters from the prebuilt registry.
+  apply_acpilot_defaults(params)
 
   # set unset params to their default value
   for k in params.all_keys():
