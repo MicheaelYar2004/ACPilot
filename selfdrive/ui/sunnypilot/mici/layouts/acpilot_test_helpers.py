@@ -14,8 +14,8 @@ SELECTED_AUDIO_TESTS = (
   ("Disengage", "disengage.wav", "Mapped file", "Disengage"),
   ("Engagement refused", "refuse.wav", "Mapped file", "Engagement refused"),
   ("General notification", "prompt.wav", "Mapped file", "General notification"),
-  ("Steering unavailable", "steering_unavailable.wav", "Preview only", "Steering unavailable"),
-  ("Steering limit", "steering_limit.wav", "Preview only", "Steering limit"),
+  ("Steering unavailable", "steering_unavailable.wav", "Candidate mapping", "Steering unavailable"),
+  ("Steering limit", "steering_limit.wav", "Candidate mapping", "Steering limit"),
   ("Soft takeover", "warning_soft.wav", "Mapped file", "Soft takeover"),
   ("Emergency takeover", "warning_immediate.wav", "Mapped file", "Emergency takeover"),
   ("Driver distracted", "prompt_distracted.wav", "Mapped file", "Driver distracted"),
@@ -23,13 +23,13 @@ SELECTED_AUDIO_TESTS = (
   ("Lead departure", "green_light.wav", "Shared chime", "Lead departure"),
   ("Speed-limit confirm", "prompt_single_low.wav", "Mapped file", "Speed-limit confirm"),
   ("Speed-limit adjust", "prompt_single_high.wav", "Mapped file", "Speed-limit adjust"),
-  ("Lane departure", "lane_departure.wav", "Preview only", "Lane departure"),
+  ("Lane departure", "lane_departure.wav", "Candidate mapping", "Lane departure"),
 )
 
 CURRENT_AUDIO_TESTS = (
   ("Lead departure (alt)", "lead_departure.wav", "Preview only", "Lead departure"),
-  ("Lane departure (shared)", "prompt.wav", "Mapped file", "Lane departure"),
-  ("Steering limit (shared)", "prompt.wav", "Mapped file", "Steering limit"),
+  ("Lane departure (shared)", "prompt.wav", "Fallback comparison", "Lane departure"),
+  ("Steering limit (shared)", "prompt.wav", "Fallback comparison", "Steering limit"),
   ("Steering unavailable: refused", "refuse.wav", "Mapped file", "Steering unavailable"),
   ("Steering unavailable: soft", "warning_soft.wav", "Mapped file", "Soft takeover"),
   ("Steering unavailable: urgent", "warning_immediate.wav", "Mapped file", "Emergency takeover"),
