@@ -237,9 +237,9 @@ class ACpilotHud:
     label = "STBY" if status == "standby" else "VISION OFF"
     self._text(self._font_regular, label, 11, dx + 70, dy + 9, grey)
     red = rl.Color(255, 64, 64, 255)
-    # In manual standby place the X on the lower-right of the person.
-    # Keep the adjacent indicator for the independent wheel-touch policy.
-    x1, x2 = (40, 54) if status == "standby" else (61, 75)
+    # Match the lower-right person-icon X in both displayed policies.
+    # The status label still distinguishes standby from wheel-touch mode.
+    x1, x2 = (40, 54)
     rl.draw_line_ex(rl.Vector2(dx + x1, dy + 36), rl.Vector2(dx + x2, dy + 50), 4, red)
     rl.draw_line_ex(rl.Vector2(dx + x2, dy + 36), rl.Vector2(dx + x1, dy + 50), 4, red)
 
