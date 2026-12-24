@@ -1,0 +1,62 @@
+name: SlowSteer Matching Source Validation
+
+on:
+  push:
+    branches: [slowsteer-offline-validation]
+    paths: ['.github/workflows/slowsteer-source-validation.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source-baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout original ACpilot release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: MicheaelYar2004/ACPilot
+          ref: 802cfde316258e978fd5de3c954e7b82574a2bf2
+          path: release
+          persist-credentials: false
+
+      - name: Checkout exact official source tag and pinned dependencies
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: sunnypilot/sunnypilot
+          ref: 79c398db94e7ee34698654faaf475bf432b93c3e
+          path: source
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Check provenance of release files and build inputs
+        run: |
+          set -eu
+          test "$(git -C source rev-parse HEAD)" = 79c398db94e7ee34698654faaf475bf432b93c3e
+          test "$(git -C release rev-parse HEAD)" = 802cfde316258e978fd5de3c954e7b82574a2bf2
+          test -f release/prebuilt
+          test -f source/SConstruct
+          for f in common/version.h sunnypilot/common/version.h cereal/log.capnp cereal/custom.capnp selfdrive/car/card.py selfdrive/car/helpers.py selfdrive/pandad/panda_safety.cc selfdrive/ui/soundd.py pyproject.toml uv.lock opendbc_repo/opendbc/car/honda/carcontroller.py opendbc_repo/opendbc/car/honda/interface.py opendbc_repo/opendbc/safety/modes/honda.h panda/board/main.c panda/board/drivers/can_common.h; do
+            cmp "release/$f" "source/$f"
+            echo "MATCH $f"
+          done
+          git -C source submodule status
+          echo "Verified selected release source files; no firmware or release artifacts generated."
+
+      - name: Set up official host dependencies
+        working-directory: source
+        run: ./tools/op.sh setup
+
+      - name: Build only baseline host messaging and protocol test targets
+        working-directory: source
+        run: |
+          source .venv/bin/activate
+          scons -j2 common/ cereal/ msgq_repo/ selfdrive/pandad/tests/test_pandad_canprotocol
+
+      - name: Run baseline host protocol unit tests
+        working-directory: source
+        run: |
+          ./selfdrive/pandad/tests/test_pandad_canprotocol
+          echo "Scope: unmodified source baseline on Linux; no combined steering candidate or vehicle safety validation."
