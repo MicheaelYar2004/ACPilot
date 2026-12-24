@@ -1,0 +1,109 @@
+name: SlowSteer ACpilot Adapter Validation
+
+on:
+  push:
+    branches: [slowsteer-offline-validation]
+    paths: ['.github/workflows/slowsteer-adapter-validation.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  adapter-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout pinned ACpilot release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: MicheaelYar2004/ACPilot
+          ref: 74361129ea8d423d2017abcec36aadb8f2cf9aa2
+          path: baseline
+          persist-credentials: false
+
+      - name: Checkout pinned MVL schemas and structs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: mvl-boston/opendbc
+          ref: 79e411a7b6489b357b26657fe1ffd44d3d4097b6
+          path: candidate
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          require-checksums: true
+          version: latest-known
+          enable-cache: false
+
+      - name: Test actual ACpilot adapters with candidate data classes
+        run: |
+          cat > adapter_check.py <<'PYTHON'
+          import importlib.util
+          import sys
+          import types
+          from pathlib import Path
+
+          import capnp
+
+          # Only pure data definitions and serialization adapters are loaded.
+          # No CAN, controller, panda firmware, vehicle or deployment artifacts.
+          root = Path.cwd()
+          candidate = root / "candidate/opendbc/car"
+          baseline = root / "baseline"
+          assert (baseline / "prebuilt").exists()
+          print("Release is prebuilt; full source build available:", (baseline / "SConstruct").exists())
+
+          def namespace(name):
+              mod = types.ModuleType(name)
+              mod.__path__ = []
+              sys.modules[name] = mod
+              return mod
+
+          def load(name, file):
+              spec = importlib.util.spec_from_file_location(name, file)
+              mod = importlib.util.module_from_spec(spec)
+              sys.modules[name] = mod
+              spec.loader.exec_module(mod)
+              return mod
+
+          namespace("opendbc")
+          car_pkg = namespace("opendbc.car")
+          namespace("opendbc.car.common")
+          location = types.ModuleType("opendbc.car.common.basedir")
+          location.BASEDIR = str(candidate)
+          sys.modules[location.__name__] = location
+          car_pkg.structs = load("opendbc.car.structs", candidate / "structs.py")
+          structs = car_pkg.structs
+
+          cereal = namespace("cereal")
+          cereal.custom = capnp.load(str(baseline / "cereal/custom.capnp"),
+                                    imports=[str(baseline / "cereal")])
+          custom = cereal.custom
+          helpers = load("acpilot_helpers", baseline / "selfdrive/car/helpers.py")
+
+          cp = structs.CarParamsSP(pcmCruiseSpeed=True)
+          cp_wire = helpers.convert_to_capnp(cp)
+          with custom.CarParamsSP.from_bytes(cp_wire.to_bytes()) as decoded:
+              assert decoded.pcmCruiseSpeed is True
+              assert decoded.safetyParam == 0
+
+          cs_wire = helpers.convert_to_capnp(structs.CarStateSP(speedLimit=12.5))
+          with custom.CarStateSP.from_bytes(cs_wire.to_bytes()) as decoded:
+              assert decoded.speedLimit == 12.5
+
+          cc = custom.CarControlSP.new_message(
+              mads={"state": "disabled", "enabled": False, "active": False, "available": True},
+              leadOne={"status": True, "dRel": 12.5},
+          )
+          with custom.CarControlSP.from_bytes(cc.to_bytes()) as decoded:
+              converted = helpers.convert_carControlSP(decoded)
+              assert isinstance(converted, structs.CarControlSP)
+              assert not converted.mads.enabled and not converted.mads.active
+              assert converted.mads.available
+              assert converted.leadOne.status and converted.leadOne.dRel == 12.5
+          print("PASS: ACpilot CarParamsSP, CarStateSP and CarControlSP adapters with MVL structs")
+          print("Scope: host-only serialization integration; no steering or braking validation.")
+          PYTHON
+          uv run --no-project --python 3.12 --with pycapnp==2.2.4 python adapter_check.py
