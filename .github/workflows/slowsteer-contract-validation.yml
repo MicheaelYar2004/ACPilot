@@ -1,0 +1,117 @@
+name: SlowSteer Interface Contract Validation
+
+on:
+  push:
+    branches:
+      - slowsteer-offline-validation
+    paths:
+      - '.github/workflows/slowsteer-contract-validation.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wire-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact ACpilot baseline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: MicheaelYar2004/ACPilot
+          ref: 74361129ea8d423d2017abcec36aadb8f2cf9aa2
+          path: baseline
+          persist-credentials: false
+
+      - name: Checkout exact MVL opendbc
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: mvl-boston/opendbc
+          ref: 79e411a7b6489b357b26657fe1ffd44d3d4097b6
+          path: candidate
+          persist-credentials: false
+
+      - name: Verify exact revisions
+        run: |
+          test "$(git -C baseline rev-parse HEAD)" = 74361129ea8d423d2017abcec36aadb8f2cf9aa2
+          test "$(git -C candidate rev-parse HEAD)" = 79e411a7b6489b357b26657fe1ffd44d3d4097b6
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          require-checksums: true
+          version: latest-known
+          enable-cache: false
+
+      - name: Run offline wire-contract checks
+        run: |
+          uv python install 3.12
+          cat > offline_contract.py <<'PYTHON'
+          import json
+          from pathlib import Path
+          import subprocess
+          import sys
+          import tempfile
+
+          # Synthetic data only. No car connection, CAN I/O, or actuation.
+          fixtures = {
+              "CarState": {
+                  "vEgo": 12.5, "standstill": False, "canValid": True,
+                  "steeringAngleDeg": -3.5, "steeringPressed": True,
+                  "brakePressed": True, "gasPressed": False,
+                  "cruiseState": {"enabled": False, "available": True},
+              },
+              "CarControl": {
+                  "enabled": False, "latActive": False, "longActive": False,
+              },
+              "CarParams": {
+                  "carFingerprint": "OFFLINE_FIXTURE",
+                  "openpilotLongitudinalControl": False,
+                  "pcmCruise": True, "minSteerSpeed": 20.0,
+              },
+          }
+          roots = {
+              "baseline": Path("baseline/opendbc_repo/opendbc/car/car.capnp").resolve(),
+              "candidate": Path("candidate/opendbc/car/car.capnp").resolve(),
+          }
+          worker = r'''
+          import capnp
+          import json
+          from pathlib import Path
+          import sys
+
+          schema_path, mode, filename, payload = sys.argv[1:]
+          path = Path(schema_path)
+          schema = capnp.load(str(path), imports=[str(path.parent)])
+          fixtures = json.loads(payload)
+          def check(message, expected, prefix):
+              for key, value in expected.items():
+                  actual = getattr(message, key)
+                  if isinstance(value, dict):
+                      check(actual, value, prefix + "." + key)
+                  else:
+                      assert actual == value, (prefix, key, actual, value)
+          for name, fields in fixtures.items():
+              cls = getattr(schema, name)
+              file = Path(filename) / (name + ".bin")
+              if mode == "write":
+                  msg = cls.new_message(**fields)
+                  file.write_bytes(msg.to_bytes())
+              else:
+                  with cls.from_bytes(file.read_bytes()) as msg:
+                      check(msg, fields, name)
+          '''
+          with tempfile.TemporaryDirectory() as td:
+              for writer, reader in (("baseline", "candidate"),
+                                     ("candidate", "baseline")):
+                  for name, mode in ((writer, "write"), (reader, "read")):
+                      subprocess.run(
+                          [sys.executable, "-c", worker, str(roots[name]),
+                           mode, td, json.dumps(fixtures)],
+                          check=True,
+                      )
+                  print(f"PASS: {writer} -> {reader}, {len(fixtures)} synthetic messages")
+          print("Scope: selected serialization contracts only; no combined build or physical safety validation.")
+          PYTHON
+          uv run --no-project --python 3.12 --with pycapnp==2.2.4 python offline_contract.py
