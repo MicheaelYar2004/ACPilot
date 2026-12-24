@@ -4,8 +4,9 @@
   python -m tools.dynamic_coasting --replay /path/to/rlog.zst > observation.jsonl
   python -m tools.dynamic_coasting --live > observation.jsonl
 
-Prefer full local rlogs. Live mode is an opt-in, separate subscriber, stopped with
-Ctrl-C. No manager integration, device settings, control messages or driver alerts.
+The device manager runs --record on road, independent of engagement. Files in
+/data/acpilot/dynamic_coasting are local only (16 chunks of up to 8 MiB).
+Manual --live still writes to stdout. No control messages or driver alerts.
 Review offline against video. Seconds are relative to the first input sample.
 A predicted stop does not identify a red light. Lead estimates can be wrong.
 Cruise enabled does not identify the controller. stockAeb is an intervention
@@ -115,12 +116,12 @@ def live():
   sm = messaging.SubMaster(list(STREAMS + AUX), poll="modelV2")
   while True:
     sm.update(250)
+    for name in AUX:
+      if sm.updated[name]:
+        yield sm.logMonoTime[name], name, sm[name] if sm.valid[name] else None
+    for event in messaging.drain_sock(can):
+      yield event.logMonoTime, "can", event.can if event.valid else None
     if sm.updated["modelV2"]:
-      for name in AUX:
-        if sm.updated[name]:
-          yield sm.logMonoTime[name], name, sm[name] if sm.valid[name] else None
-      for event in messaging.drain_sock(can):
-        yield event.logMonoTime, "can", event.can if event.valid else None
       for name in STREAMS:
         yield sm.logMonoTime[name], name, sm[name] if sm.valid[name] and sm.alive[name] else None
 
@@ -257,13 +258,60 @@ def self_test():
   print("Observation self-test passed", file=sys.stderr)
 
 
+def record_rows(rows, directory, *, max_bytes=8 * 1024**2, keep=16):
+  """Write private JSONL chunks. Retain only this observer's own recent chunks."""
+  import shutil
+  import time
+
+  directory.mkdir(parents=True, exist_ok=True)
+  output = None
+  try:
+    for row in rows:
+      data = (json.dumps(row, allow_nan=False) + "\n").encode()
+      if len(data) > max_bytes:
+        raise ValueError("Oversized observation")
+      if output is None or output.tell() + len(data) > max_bytes:
+        if output is not None:
+          output.close()
+        if shutil.disk_usage(directory).free < 1024**3:
+          raise OSError("Observer paused: under 1 GiB free")
+        files = sorted(directory.glob("drive-*.jsonl"), key=lambda p: (p.stat().st_mtime_ns, p.name))
+        for old in files[:max(0, len(files) - keep + 1)]:
+          if old.stem[6:].isdigit() and not old.is_symlink():
+            old.unlink()
+        output = (directory / f"drive-{time.time_ns()}.jsonl").open("xb", buffering=0)
+      output.write(data)
+  finally:
+    if output is not None:
+      output.close()
+
+
+def record_drive():
+  import os
+  import time
+
+  os.umask(0o077)
+  os.nice(10)
+  while True:
+    try:
+      record_rows(observe(live()), Path("/data/acpilot/dynamic_coasting"))
+    except Exception as exc:
+      # Storage and input errors are local to this subscriber. SIGINT still exits.
+      print(f"Dynamic Coasting observer paused: {exc}", file=sys.stderr, flush=True)
+    time.sleep(30)
+
+
 def main():
   parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
   mode = parser.add_mutually_exclusive_group(required=True)
+  mode.add_argument("--record", action="store_true", help="Device manager only: save local observations")
   mode.add_argument("--live", action="store_true")
   mode.add_argument("--replay", type=Path)
   mode.add_argument("--self-test", action="store_true")
   args = parser.parse_args()
+  if args.record:
+    record_drive()
+    return
   if args.self_test:
     self_test()
     return
