@@ -1,0 +1,38 @@
+name: SlowSteer Offline Validation
+
+on:
+  push:
+    branches:
+      - slowsteer-offline-validation
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  safety-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    env:
+      UV_PYTHON: "3.12"
+
+    steps:
+      - name: Checkout MVL opendbc
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: mvl-boston/opendbc
+          ref: 79e411a7b6489b357b26657fe1ffd44d3d4097b6
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          require-checksums: true
+          version: latest-known
+
+      - name: Install Python
+        run: uv python install 3.12
+
+      - name: Run original safety regression suite
+        run: bash opendbc/safety/tests/test.sh
