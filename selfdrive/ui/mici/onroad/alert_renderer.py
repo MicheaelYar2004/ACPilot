@@ -12,6 +12,7 @@ from openpilot.system.hardware import TICI
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.label import UnifiedLabel
+from openpilot.system.ui.lib.text_measure import measure_text_cached
 
 from openpilot.selfdrive.ui.sunnypilot.onroad.speed_limit import SpeedLimitAlertRenderer
 
@@ -98,6 +99,9 @@ class AlertRenderer(Widget, SpeedLimitAlertRenderer):
                                            letter_spacing=-0.02)
     self._alert_text2_label = UnifiedLabel(text="", font_size=ALERT_FONT_SMALL, font_weight=FontWeight.ROMAN, line_height=0.86,
                                            letter_spacing=0.025)
+
+    self._card_title_font = gui_app.font(FontWeight.BOLD)
+    self._card_detail_font = gui_app.font(FontWeight.SEMI_BOLD)
 
     self._prev_alert: Alert | None = None
     self._text_gen_time = 0
@@ -247,9 +251,94 @@ class AlertRenderer(Widget, SpeedLimitAlertRenderer):
     SpeedLimitAlertRenderer.update(self)
 
     alert_layout = self._icon_helper(alert)
-    self._draw_text(alert, alert_layout)
+    if not self._draw_alert_card(alert, alert_layout):
+      self._draw_text(alert, alert_layout)
     self._draw_icons(alert_layout)
 
+    return True
+
+  def _card_lines(self, text, font, max_width, max_rows, preferred, minimum):
+    """Return full word-wrapped lines and measured size, or use native fallback."""
+    if not text:
+      return [], preferred
+    # Keep translated and explicit multiline messages on the native renderer.
+    if not text.isascii() or any(c in text for c in ("\n", "\r", "\t")):
+      return None
+    for size in range(preferred, minimum - 1, -2):
+      lines = []
+      line = ""
+      for word in text.split(" "):
+        candidate = f"{line} {word}" if line else word
+        if measure_text_cached(font, candidate, size).x <= max_width:
+          line = candidate
+        else:
+          if not line or measure_text_cached(font, word, size).x > max_width:
+            break
+          lines.append(line)
+          line = word
+      else:
+        if line:
+          lines.append(line)
+        if 0 < len(lines) <= max_rows and " ".join(lines) == text:
+          return lines, size
+    return None
+
+  def _draw_card_triangle(self, cx, cy, radius, color):
+    top = rl.Vector2(cx, cy - radius)
+    left = rl.Vector2(cx - radius, cy + radius * .78)
+    right = rl.Vector2(cx + radius, cy + radius * .78)
+    width = max(2, radius * .13)
+    for a, b in ((top, left), (left, right), (right, top)):
+      rl.draw_line_ex(a, b, width, color)
+    rl.draw_line_ex(rl.Vector2(cx, cy - radius * .34),
+                    rl.Vector2(cx, cy + radius * .18), width, color)
+    rl.draw_circle_v(rl.Vector2(cx, cy + radius * .48), width * .55, color)
+
+  def _draw_alert_card(self, alert, alert_layout):
+    """Visual-only candidate; leave native icon treatments and unsupported messages untouched."""
+    if DEBUG or alert_layout.icon is not None or not alert.text1:
+      return False
+    if alert.status not in ALERT_COLORS or alert.size not in (AlertSize.small, AlertSize.mid, AlertSize.full):
+      return False
+    event_name = alert.alert_type.split('/')[0] if alert.alert_type else ''
+    if event_name in ('preLaneChangeLeft', 'preLaneChangeRight', 'laneChange', 'laneChangeBlocked', 'speedLimitPreActive'):
+      return False
+    r = self._rect
+    if r.width < 360 or r.height < 200:
+      return False
+    warning = alert.status in (AlertStatus.userPrompt, AlertStatus.critical)
+    # Retain critical native layout for long or unsupported messages.
+    max_width = r.width * (.66 if warning else .86)
+    title = self._card_lines(alert.text1, self._card_title_font, max_width, 2, 54, 38)
+    detail = self._card_lines(alert.text2, self._card_detail_font, max_width, 2, 34, 26)
+    if title is None or detail is None:
+      return False
+    title_lines, title_size = title
+    detail_lines, detail_size = detail
+    rows = [(line, title_size, self._card_title_font) for line in title_lines]
+    rows += [(line, detail_size, self._card_detail_font) for line in detail_lines]
+    heights = [max(size, measure_text_cached(font, line, size).y) for line, size, font in rows]
+    gap = 8
+    total = sum(heights) + gap * max(0, len(rows) - 1)
+    panel_height = r.height * .82
+    if total > panel_height - 18:
+      return False
+    # Keep the native gradient behind the inset panel and the original alert severity.
+    alpha = max(0, min(255, int(255 * self._alpha_filter.x)))
+    bg = ALERT_COLORS[alert.status] if warning else rl.Color(53, 59, 67, 255)
+    white = rl.Color(255, 255, 255, alpha)
+    cy = self._alert_y_filter.x + r.height / 2
+    panel = rl.Rectangle(r.x + r.width * .03, cy - panel_height / 2, r.width * .94, panel_height)
+    rl.draw_rectangle_rounded(panel, .16, 8, rl.Color(bg.r, bg.g, bg.b, alpha))
+    if warning:
+      radius = min(r.width * .044, r.height * .075)
+      for side in (.105, .895):
+        self._draw_card_triangle(r.x + r.width * side, cy, radius, white)
+    y = cy - total / 2
+    for (line, size, font), h in zip(rows, heights, strict=True):
+      bounds = measure_text_cached(font, line, size)
+      rl.draw_text_ex(font, line, rl.Vector2(r.x + (r.width - bounds.x) / 2, y), size, 0, white)
+      y += h + gap
     return True
 
   def _draw_icons(self, alert_layout: AlertLayout) -> None:
