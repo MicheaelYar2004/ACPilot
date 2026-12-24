@@ -10,6 +10,9 @@ Review offline against video. Seconds are relative to the first input sample.
 A predicted stop does not identify a red light. Lead estimates can be wrong.
 Cruise enabled does not identify the controller. stockAeb is an intervention
 report, not a CMBS health check. Thresholds are for exploratory labeling only.
+Extra signals are diagnostic only. Null means unavailable or stale. The MDX
+decoder waits for carParams (up to 50 seconds). HUD distance has unknown units
+and is not a radar track. Brake requests are not measured brake pressure.
 """
 import argparse
 import json
@@ -18,15 +21,106 @@ import sys
 from pathlib import Path
 
 STREAMS = ("carState", "radarState", "modelV2")
+AUX = ("carParams", "liveTracks")
+MDX = "ACURA_MDX_4G"
+
+
+def finite(value):
+  return round(value, 3) if value is not None and math.isfinite(value) else None
+
+
+class Sensors:
+  """Consume existing streams only. No vehicle queries, commands or configuration writes."""
+  def __init__(self):
+    self.cp = self.parser = self.tracks = None
+    self.cp_time = self.track_time = self.can_time = 0
+    self.decoder = "waiting_for_car_params"
+
+  def update(self, stamp, name, data):
+    if name == "liveTracks":
+      self.tracks = len(data.points) if data is not None else None
+      self.track_time = stamp
+    elif name == "carParams":
+      self.cp, self.cp_time = data, stamp
+      self.can_time = 0
+      self.parser = None
+      self.decoder = "unavailable"
+      if data is None or data.carFingerprint != MDX or data.openpilotLongitudinalControl or not data.safetyConfigs:
+        return
+      try:
+        from opendbc.can import CANParser
+        from opendbc.car.honda.hondacan import CanBus
+
+        names = ("WHEEL_SPEEDS", "ACC_CONTROL", "RADAR_HUD")
+        self.parser = CANParser("honda_common_canfd_generated", [(key, 0) for key in names], CanBus(data).pt)
+        self.decoder = "ready"
+      except (ImportError, KeyError, RuntimeError, ValueError, OSError, AssertionError, AttributeError):
+        self.decoder = "decoder_unavailable"
+    elif name == "can" and self.parser is not None:
+      if data is None or stamp < self.can_time:
+        self.parser = None
+        self.decoder = "invalid_can_waiting_for_params"
+        return
+      self.can_time = stamp
+      frames = [(f.address, f.dat, f.src) for f in data if f.src == self.parser.bus and
+                f.address in self.parser.addresses and len(f.dat) == 8]
+      if frames:
+        self.parser.update([(stamp, frames)])
+
+  def snapshot(self, stamp, car, lead):
+    cp = self.cp if -200_000_000 <= stamp - self.cp_time <= 65_000_000_000 else None
+    bsm = cp.enableBsm if cp is not None else None
+    parser = self.parser if cp is not None else None
+
+    def signal(message, key):
+      if parser is None:
+        return None
+      seen = parser.ts_nanos[message].get(key, 0)
+      if not seen or abs(stamp - seen) > 200_000_000:
+        return None
+      return finite(parser.vl[message][key])
+
+    wheels = {}
+    for corner in ("FL", "FR", "RL", "RR"):
+      kph = signal("WHEEL_SPEEDS", "WHEEL_SPEED_" + corner)
+      wheels[corner] = finite(kph / 3.6) if kph is not None and 0 <= kph <= 250 else None
+    cruise = car.cruiseState
+    speed = finite(getattr(cruise, "speed", None))
+    return {
+      "acceleration_mps2": finite(getattr(car, "aEgo", None)),
+      "steering_deg": finite(getattr(car, "steeringAngleDeg", None)),
+      "steering_torque_native": finite(getattr(car, "steeringTorque", None)),
+      "left_blinker": getattr(car, "leftBlinker", None), "right_blinker": getattr(car, "rightBlinker", None),
+      "blindspot_supported": bsm,
+      "left_blindspot": car.leftBlindspot if bsm else None, "right_blindspot": car.rightBlindspot if bsm else None,
+      "cruise_set_mps": speed if cruise.enabled and speed and speed > 0 else None,
+      "brake_hold": getattr(car, "brakeHoldActive", None),
+      "wheel_mps": wheels, "mdx_decoder": self.decoder if cp is not None else "waiting_for_car_params",
+      "factory_brake_request": signal("ACC_CONTROL", "BRAKE_REQUEST"),
+      "factory_brake_lights": signal("ACC_CONTROL", "BRAKE_LIGHTS"),
+      "factory_accel_request_mps2": signal("ACC_CONTROL", "ACCEL_COMMAND"),
+      "hud_lead_raw": signal("RADAR_HUD", "HUD_LEAD"),
+      "hud_lead_distance_raw": signal("RADAR_HUD", "LEAD_DISTANCE"),
+      "radar_unavailable": cp.radarUnavailable if cp is not None else None,
+      "openpilot_longitudinal": cp.openpilotLongitudinalControl if cp is not None else None,
+      "track_count": self.tracks if abs(stamp - self.track_time) <= 200_000_000 else None,
+      "lead_radar_associated": getattr(lead, "radar", None) if lead.status else None,
+    }
 
 
 def live():
   import cereal.messaging as messaging
 
-  sm = messaging.SubMaster(list(STREAMS), poll="modelV2")
+  can = messaging.sub_sock("can")
+  sm = messaging.SubMaster(list(STREAMS + AUX), poll="modelV2")
   while True:
     sm.update(250)
     if sm.updated["modelV2"]:
+      for name in AUX:
+        if sm.updated[name]:
+          yield sm.logMonoTime[name], name, sm[name] if sm.valid[name] else None
+      for event in messaging.drain_sock(can):
+        yield event.logMonoTime, "can", event.can if event.valid else None
       for name in STREAMS:
         yield sm.logMonoTime[name], name, sm[name] if sm.valid[name] and sm.alive[name] else None
 
@@ -36,7 +130,7 @@ def replay(path):
 
   for msg in LogReader(str(path.resolve(strict=True)), sort_by_time=True, only_union_types=True):
     name = msg.which()
-    if name in STREAMS:
+    if name in STREAMS + AUX + ("can",):
       yield msg.logMonoTime, name, getattr(msg, name) if msg.valid else None
 
 
@@ -75,6 +169,7 @@ def classify(car, radar, model):
 
 
 def observe(samples):
+  sensors = Sensors()
   latest = {}
   origin = previous = last_output = last_state = None
   since = {}
@@ -84,6 +179,9 @@ def observe(samples):
       continue
     if origin is None:
       origin = stamp
+    if name not in STREAMS:
+      sensors.update(stamp, name, data)
+      continue
     latest[name] = (stamp, data)
     if name != "modelV2":
       continue
@@ -101,7 +199,10 @@ def observe(samples):
       since = {key: since.get(key, stamp) for key in row["candidates"]}
       row["sustained"] = [key for key, start in since.items() if stamp - start >= 500_000_000]
       row["status"] = "observing"
-      state = (tuple(row["sustained"]), row["cruise_enabled"], row["brake_pressed"],
+      row.update(sensors.snapshot(stamp, latest["carState"][1], latest["radarState"][1].leadOne))
+      state = (row["mdx_decoder"], row["left_blinker"], row["right_blinker"], row["left_blindspot"], row["right_blindspot"],
+               row["factory_brake_request"], row["cruise_set_mps"], row["lead_radar_associated"],
+               tuple(row["sustained"]), row["cruise_enabled"], row["brake_pressed"],
                row["gas_pressed"], row["stock_aeb_reported"])
     # One heartbeat per second, plus transitions. No persistent device writes.
     if state != last_state or last_output is None or stamp - last_output >= 1_000_000_000:
@@ -130,6 +231,29 @@ def self_test():
   samples = list(frames(True))
   samples[-1][2].velocity.x[2] = float("nan")
   assert list(observe(samples))[-1]["status"] == "missing_or_invalid_data"
+  sensors = Sensors()
+  car = samples[0][2]
+  car.aEgo, car.steeringTorque, car.steeringAngleDeg = -1.2, 90, 4
+  car.leftBlinker, car.rightBlinker = True, False
+  car.cruiseState.speed = 22
+  lead = Obj(status=True, radar=False)
+  sensors.update(1, "liveTracks", Obj(points=[]))
+  sensors.cp = Obj(enableBsm=False, radarUnavailable=True, openpilotLongitudinalControl=False)
+  row = sensors.snapshot(1, car, lead)
+  assert row["acceleration_mps2"] == -1.2 and row["steering_torque_native"] == 90 and row["steering_deg"] == 4
+  assert row["left_blinker"] and not row["right_blinker"] and row["cruise_set_mps"] == 22
+  assert row["track_count"] == 0 and not row["lead_radar_associated"] and row["left_blindspot"] is None
+  assert row["factory_brake_request"] is None and all(v is None for v in row["wheel_mps"].values())
+  sensors.cp.enableBsm = True
+  car.leftBlindspot, car.rightBlindspot = True, False
+  values = {"WHEEL_SPEEDS": {"WHEEL_SPEED_" + k: 36 for k in ("FL", "FR", "RL", "RR")},
+            "RADAR_HUD": {"LEAD_DISTANCE": 42}, "ACC_CONTROL": {"BRAKE_REQUEST": 1}}
+  sensors.parser = Obj(vl=values, ts_nanos={k: dict.fromkeys(v, 1) for k, v in values.items()})
+  row = sensors.snapshot(2, car, lead)
+  assert row["left_blindspot"] and not row["right_blindspot"] and row["factory_brake_request"] == 1
+  assert row["hud_lead_distance_raw"] == 42 and list(row["wheel_mps"].values()) == [10]*4
+  stale = sensors.snapshot(300_000_000, car, lead)
+  assert stale["hud_lead_distance_raw"] is None and stale["track_count"] is None and stale["wheel_mps"]["FL"] is None
   print("Observation self-test passed", file=sys.stderr)
 
 
