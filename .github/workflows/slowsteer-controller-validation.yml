@@ -1,0 +1,41 @@
+name: SlowSteer Controller Validation
+
+on:
+  push:
+    branches:
+      - slowsteer-offline-validation
+    paths:
+      - '.github/workflows/slowsteer-controller-validation.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  controller-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout MVL source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: mvl-boston/openpilot
+          ref: 4edbdf1d1134bc7db8eaf4878d30485d64c183c4
+          submodules: true
+          persist-credentials: false
+
+      - name: Set up host dependencies
+        run: ./tools/op.sh setup
+
+      - name: Build host test dependencies
+        run: |
+          python3 opendbc_repo/.github/scripts/patch_msgq_py_includes.py msgq_repo
+          source .venv/bin/activate
+          scons -j2 openpilot/common/ openpilot/cereal/ openpilot/selfdrive/pandad/ openpilot/sunnypilot/ msgq_repo/ opendbc_repo
+
+      - name: Run original controller tests
+        run: |
+          source .venv/bin/activate
+          cd opendbc_repo
+          python -m unittest -v opendbc.car.honda.tests.test_radar_steer_bypass
