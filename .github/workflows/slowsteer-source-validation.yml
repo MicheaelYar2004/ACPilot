@@ -49,7 +49,7 @@ jobs:
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
         with:
           require-checksums: true
-          version: 0.13.17
+          version: 0.13.9
           enable-cache: false
 
       - name: Install pinned host dependencies without self-updating uv
