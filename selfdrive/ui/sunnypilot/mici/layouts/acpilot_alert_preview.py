@@ -11,7 +11,7 @@ import time
 import pyray as rl
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton
-from openpilot.selfdrive.ui.sunnypilot.mici.layouts.acpilot_test_helpers import REVIEW_ALERTS, REVIEW_SOURCE, REVIEW_SCENARIO, parked_state_allowed, preview_allowed
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.acpilot_test_helpers import REVIEW_ALERTS, REVIEW_SOURCE, REVIEW_SCENARIO, parked_state_allowed, preview_allowed, ignition_on_visual_allowed
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
@@ -44,15 +44,12 @@ COLORS = {
 }
 
 
-def _parked():
-  return not (ui_state.started or ui_state.ignition or ui_state.engaged)
-
-
 class AlertSimulationLayout(NavWidget):
   """Full-screen synthetic road scene; never the live camera/alert pipeline."""
-  def __init__(self, allowed):
+  def __init__(self, allowed, audio_allowed):
     super().__init__()
     self._allowed = allowed
+    self._audio_allowed = audio_allowed
     self._selection = None
     self._preview = None
     self._deadline = 0.0
@@ -81,6 +78,11 @@ class AlertSimulationLayout(NavWidget):
     if (self._phase != "preparing" or not self._allowed() or self.busy
         or gui_app.get_active_widget() is not self or self.is_dismissing):
       return
+    if not self._audio_allowed():
+      # Ignition-on visual preview: absolutely no audio subprocess or event.
+      self._deadline = time.monotonic() + 5.0
+      self._phase = "visual"
+      return
     try:
       self._preview = subprocess.Popen(
         [sys.executable, "-m",
@@ -97,13 +99,14 @@ class AlertSimulationLayout(NavWidget):
         self._preview.kill()
       except ProcessLookupError:
         pass
-    if self._phase in ("playing", "preparing"):
+    if self._phase in ("playing", "preparing", "visual"):
       self._phase = "stopped"
 
   def tick(self):
-    if self._phase in ("preparing", "playing"):
+    if self._phase in ("preparing", "playing", "visual"):
       if (not self._allowed() or gui_app.get_active_widget() is not self
-          or self.is_dismissing or time.monotonic() >= self._deadline):
+          or self.is_dismissing or time.monotonic() >= self._deadline
+          or (self._phase == "playing" and not self._audio_allowed())):
         self.stop()
     if self._preview is not None:
       result = self._preview.poll()
@@ -150,15 +153,17 @@ class AlertSimulationLayout(NavWidget):
     rl.draw_rectangle_rec(r, rl.Color(11, 14, 18, 255))
     self._line("TEST MODE", .08, 26, rl.Color(255, 219, 95, 255), True)
     source = REVIEW_SOURCE.get(self._selection[0], "") if self._selection is not None else ""
-    header = "SIMULATED / " + source.upper() if source else "SIMULATED ALERT"
+    header = ("SIMULATED / VISUAL ONLY" if self._phase == "visual" else
+              ("SIMULATED / " + source.upper() if source else "SIMULATED ALERT"))
     self._line(header, .21, 15, rl.WHITE)
     # Re-check guard before painting any demonstration alert, even during a transition.
     if (not self._allowed() or self.is_dismissing
-        or gui_app.get_active_widget() is not self):
+        or gui_app.get_active_widget() is not self
+        or (self._phase == "playing" and not self._audio_allowed())):
       self._line("TEST STOPPED", .43, 28, rl.WHITE, True)
       return
 
-    if self._selection is not None and self._phase == "playing":
+    if self._selection is not None and self._phase in ("playing", "visual"):
       title, detail, tone = EXAMPLES[REVIEW_SCENARIO[self._selection[0]]]
       # Abstract road background, not the live camera or an engaged indicator.
       def pt(x, y):
@@ -187,13 +192,15 @@ class AlertSimulationLayout(NavWidget):
 
 
 class ParkedQuickTestLayout(NavScroller):
-  def __init__(self, base, blocked, show_real_alerts, show_home):
+  def __init__(self, base, blocked, show_real_alerts, show_home, show_onroad):
     super().__init__()
     self._base = base
     self._blocked = blocked
     self._show_real_alerts = show_real_alerts
     self._show_home = show_home
-    self._simulation = AlertSimulationLayout(self._allowed)
+    self._show_onroad = show_onroad
+    self._entry_onroad = False
+    self._simulation = AlertSimulationLayout(self._allowed, self._audio_allowed)
 
     self._note = BigButton("TEST MODE", "Waiting for audio service", scroll=True)
     self._note.set_enabled(False)
@@ -206,20 +213,28 @@ class ParkedQuickTestLayout(NavScroller):
 
     gui_app.add_nav_stack_tick(self._tick)
 
+  def set_entry_mode(self, onroad):
+    self._entry_onroad = bool(onroad)
+
   def _entry_allowed(self):
     try:
-      return (_parked() and parked_state_allowed(ui_state.sm, ui_state.started,
-              ui_state.ignition, ui_state.engaged) and not self._blocked())
+      if bool(ui_state.started) != self._entry_onroad or self._blocked():
+        return False
+      guard = ignition_on_visual_allowed if self._entry_onroad else parked_state_allowed
+      return guard(ui_state.sm, ui_state.started, ui_state.ignition, ui_state.engaged)
+    except Exception:
+      return False
+
+  def _audio_allowed(self):
+    # Keep the original offroad/idle-soundd guard, even if the UI is in Park.
+    try:
+      return (not self._entry_onroad and self._entry_allowed()
+              and preview_allowed(ui_state.sm, ui_state.started, ui_state.ignition, ui_state.engaged))
     except Exception:
       return False
 
   def _allowed(self):
-    # Do not confuse navigating the parked list with permission to play audio.
-    try:
-      return (self._entry_allowed() and preview_allowed(ui_state.sm, ui_state.started,
-              ui_state.ignition, ui_state.engaged))
-    except Exception:
-      return False
+    return self._entry_allowed() if self._entry_onroad else self._audio_allowed()
 
   def _choose(self, label, filename):
     if gui_app.get_active_widget() is self and self._allowed():
@@ -234,7 +249,8 @@ class ParkedQuickTestLayout(NavScroller):
       # a simulated alert active if playback permission disappears.
       if self._entry_allowed():
         ready = self._allowed()
-        message = "Select an alert" if ready else "Waiting for audio service"
+        message = ("Visual only - audio locked" if self._entry_onroad else
+                   ("Select an alert" if ready else "Waiting for audio service"))
         if self._note.get_value() != message:
           self._note.set_value(message)
         if not ready:
@@ -246,9 +262,11 @@ class ParkedQuickTestLayout(NavScroller):
       self._simulation.stop()
       if gui_app.widget_in_stack(self._base):
         gui_app.pop_widgets_to(self._base, instant=True)
-        if _parked() and self._blocked():
+        if ui_state.started or ui_state.ignition:
+          self._show_onroad()
+        elif self._blocked():
           self._show_real_alerts()
-        elif _parked():
+        else:
           self._show_home()
     except Exception:
       self._simulation.stop()
@@ -256,5 +274,7 @@ class ParkedQuickTestLayout(NavScroller):
       if gui_app.widget_in_stack(self._base) and any(gui_app.widget_in_stack(w)
           for w in (self, self._simulation)):
         gui_app.pop_widgets_to(self._base, instant=True)
-        if _parked():
+        if ui_state.started or ui_state.ignition:
+          self._show_onroad()
+        else:
           self._show_home()
