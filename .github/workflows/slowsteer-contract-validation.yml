@@ -115,3 +115,52 @@ jobs:
           print("Scope: selected serialization contracts only; no combined build or physical safety validation.")
           PYTHON
           uv run --no-project --python 3.12 --with pycapnp==2.2.4 python offline_contract.py
+
+      - name: Check vehicle-model unit compatibility with synthetic data only
+        run: |
+          cat > offline_units.py <<'PYTHON'
+          from pathlib import Path
+          import subprocess
+          import sys
+          import tempfile
+
+          roots = {
+              "baseline": Path("baseline/opendbc_repo/opendbc/car/car.capnp").resolve(),
+              "candidate": Path("candidate/opendbc/car/car.capnp").resolve(),
+          }
+          old = ("rotationalInertia", "tireStiffnessFront", "tireStiffnessRear")
+          new = tuple(n + "PerMass" for n in old)
+          # Arbitrary sentinel values, not vehicle calibration values.
+          worker = r'''
+          import capnp
+          from pathlib import Path
+          import sys
+          schema_path, mode, target, *names = sys.argv[1:]
+          path = Path(schema_path)
+          schema = capnp.load(str(path), imports=[str(path.parent)])
+          fields = schema.CarParams.schema.fields
+          assert all(n in fields for n in names)
+          if mode == "write":
+              m = schema.CarParams.new_message()
+              for n, v in zip(names, (11.0, 22.0, 33.0)):
+                  setattr(m, n, v)
+              Path(target).write_bytes(m.to_bytes())
+          else:
+              with schema.CarParams.from_bytes(Path(target).read_bytes()) as m:
+                  assert tuple(getattr(m, n) for n in names) == (11.0, 22.0, 33.0)
+              print("Reader accepted raw sentinels under:", names, flush=True)
+          '''
+          with tempfile.TemporaryDirectory() as td:
+              target = str(Path(td) / "synthetic.bin")
+              for writer, reader, wn, rn in (
+                  ("baseline", "candidate", old, new),
+                  ("candidate", "baseline", new, old),
+              ):
+                  subprocess.run([sys.executable, "-c", worker, str(roots[writer]), "write", target, *wn], check=True)
+                  subprocess.run([sys.executable, "-c", worker, str(roots[reader]), "read", target, *rn], check=True)
+                  print("Confirmed raw-value ambiguity:", writer, "->", reader, flush=True)
+          print("BLOCKED: wire readability does not establish equivalent physical units.")
+          print("No controller, firmware, CAN I/O, vehicle connection or deployment artifacts.")
+          raise SystemExit(1)
+          PYTHON
+          uv run --no-project --python 3.12 --with pycapnp==2.2.4 python offline_units.py
