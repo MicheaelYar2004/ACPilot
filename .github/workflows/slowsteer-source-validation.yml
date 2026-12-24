@@ -45,9 +45,19 @@ jobs:
           git -C source submodule status
           echo "Verified selected release source files; no firmware or release artifacts generated."
 
-      - name: Set up official host dependencies
+      - name: Install compatible uv for this isolated legacy build
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          require-checksums: true
+          version: 0.13.17
+          enable-cache: false
+
+      - name: Install pinned host dependencies without self-updating uv
         working-directory: source
-        run: ./tools/op.sh setup
+        run: |
+          uv --version
+          for tool in gcc g++ make curl curl-config git; do command -v "$tool"; done
+          uv sync --frozen --all-extras
 
       - name: Build only baseline host messaging and protocol test targets
         working-directory: source
