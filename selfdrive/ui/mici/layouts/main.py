@@ -77,8 +77,6 @@ class MiciMainLayout(Scroller):
       on_alerts=lambda: self._scroll_to(self._alerts_layout),
       alert_count_callback=self._alerts_layout.active_alerts,
       max_severity_callback=self._alerts_layout.max_severity,
-      on_alert_test=self._open_acpilot_test,
-      alert_test_available=self._parked_test_entry_allowed,
     )
     self._car_onroad_layout.set_click_callback(self._on_car_view_clicked)
     self._body_onroad_layout.set_click_callback(lambda: self._scroll_to(self._home_layout))
@@ -92,15 +90,16 @@ class MiciMainLayout(Scroller):
     return self._alerts_layout.active_alerts() > 0
 
   def _parked_test_entry_allowed(self):
-    # Enter the list only with independently verified ignition off. The
-    # playback guard still requires an idle audio daemon.
-    if (not gui_app.sunnypilot_ui() or ui_state.is_body or ui_state.started
-        or ui_state.ignition or ui_state.engaged or self._acpilot_quick_test_failed):
+    # The road-view shortcut allows a visual-only test while safely parked.
+    # Do not enable any test during onroad startup or with unknown telemetry.
+    if (not gui_app.sunnypilot_ui() or ui_state.is_body or ui_state.engaged
+        or self._acpilot_quick_test_failed or self._onroad_time_delay is not None):
       return False
     try:
-      from openpilot.selfdrive.ui.sunnypilot.mici.layouts.acpilot_test_helpers import parked_state_allowed
-      return (parked_state_allowed(ui_state.sm, ui_state.started, ui_state.ignition,
-                                   ui_state.engaged) and not self._test_alert_blocked())
+      from openpilot.selfdrive.ui.sunnypilot.mici.layouts.acpilot_test_helpers import parked_state_allowed, ignition_on_visual_allowed
+      return ((parked_state_allowed(ui_state.sm, ui_state.started, ui_state.ignition, ui_state.engaged)
+               or ignition_on_visual_allowed(ui_state.sm, ui_state.started, ui_state.ignition, ui_state.engaged))
+              and not self._test_alert_blocked())
     except Exception:
       return False
 
@@ -114,7 +113,9 @@ class MiciMainLayout(Scroller):
         from openpilot.selfdrive.ui.sunnypilot.mici.layouts.acpilot_alert_preview import ParkedQuickTestLayout
         self._acpilot_quick_test = ParkedQuickTestLayout(
           self, self._test_alert_blocked, lambda: self._scroll_to(self._alerts_layout),
-          lambda: self._scroll_to(self._home_layout))
+          lambda: self._scroll_to(self._home_layout),
+          lambda: self._scroll_to(self._onroad_layout))
+      self._acpilot_quick_test.set_entry_mode(ui_state.started)
       gui_app.push_widget(self._acpilot_quick_test)
       return True
     except Exception:
@@ -123,8 +124,8 @@ class MiciMainLayout(Scroller):
       return False
 
   def _on_car_view_clicked(self):
-    # Keep native onroad click behavior in both engagement modes. Parked
-    # placeholder and the Home footer share the same guarded shortcut.
+    # Only the road view has the guarded test shortcut. Other clicks retain
+    # native navigation, including during engagement.
     if not self._open_acpilot_test():
       self._scroll_to(self._home_layout)
 
