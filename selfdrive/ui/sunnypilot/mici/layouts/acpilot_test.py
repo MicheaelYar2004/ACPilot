@@ -10,7 +10,9 @@ import time
 import pyray as rl
 
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton
-from openpilot.selfdrive.ui.sunnypilot.mici.layouts.acpilot_test_helpers import REVIEW_ALERTS, REVIEW_FILENAMES, REVIEW_SOURCE, preview_allowed, topic_state
+from openpilot.selfdrive.ui.sunnypilot.mici.layouts.acpilot_test_helpers import (
+  REVIEW_ALERTS, REVIEW_FILENAMES, REVIEW_SOURCE, parked_state_allowed, preview_allowed, topic_state,
+)
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.widgets.label import UnifiedLabel
@@ -151,6 +153,19 @@ def _firehose_status():
   return "On" if not state.networkMetered and state.networkType != 0 else "Off"
 
 
+def _parked_stream(topic):
+  # Only inspect the existing UI subscription. Most driving streams stop offroad.
+  sm = ui_state.sm
+  if not parked_state_allowed(sm, ui_state.started, ui_state.ignition, ui_state.engaged):
+    return "Unknown / parked check required"
+  status = _topic(topic)
+  if status == "Online":
+    return "Online / recent sample only"
+  if status == "Fault / invalid":
+    return status
+  return "Unknown / no fresh data offroad"
+
+
 class StatusLayout(NavScroller):
   def __init__(self):
     super().__init__()
@@ -160,7 +175,13 @@ class StatusLayout(NavScroller):
       StatusTile("Manager", _manager_status),
       StatusTile("Road camera data", lambda: _topic("roadCameraState")),
       StatusTile("Wide camera data", lambda: _topic("wideRoadCameraState")),
-      StatusTile("Driver monitoring data", lambda: _topic("driverStateV2")),
+      StatusTile("Driver camera model", lambda: _topic("driverStateV2")),
+      StatusTile("Driver monitoring", lambda: _parked_stream("driverMonitoringState")),
+      StatusTile("Calibration data", lambda: _parked_stream("liveCalibration")),
+      StatusTile("Driving model", lambda: _parked_stream("modelV2")),
+      StatusTile("Lead estimates", lambda: _parked_stream("radarState")),
+      StatusTile("Longitudinal plan", lambda: _parked_stream("longitudinalPlan")),
+      StatusTile("Selfdrive data", lambda: _parked_stream("selfdriveState")),
       StatusTile("Vehicle data", lambda: _topic("carState")),
       StatusTile("GPS data", _gps_status),
       StatusTile("Storage free", lambda: _device_value("freeSpacePercent", lambda v: f"{v:.1f}%")),
