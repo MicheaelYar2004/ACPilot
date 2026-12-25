@@ -155,15 +155,7 @@ class Uploader:
     stream = None
     try:
       compress = key.endswith('.zst') and not fn.endswith('.zst')
-      if key.endswith("/qlog.zst") and fn.endswith("/qlog.zst"):
-        try:
-          from openpilot.tools.dynamic_coasting import qlog_copy
-          stream = qlog_copy(fn)
-        except Exception as exc:
-          # A diagnostic export failure must not block the standard route upload.
-          cloudlog.warning("Observer attachment skipped: %s", type(exc).__name__)
-      if stream is None:
-        stream, _ = get_upload_stream(fn, compress)
+      stream, _ = get_upload_stream(fn, compress)
       response = requests.put(url, data=stream, headers=headers, timeout=10)
       return response
     finally:
