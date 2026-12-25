@@ -2,13 +2,11 @@
 
   python -m tools.dynamic_coasting --self-test
   python -m tools.dynamic_coasting --replay /path/to/rlog.zst > observation.jsonl
-  python -m tools.dynamic_coasting --live > observation.jsonl
   python -m tools.dynamic_coasting --extract /path/to/qlog.zst > drive.jsonl
 
-The device manager runs --record on road, independent of engagement. Files in
-/data/acpilot/dynamic_coasting are retained locally (16 chunks of up to 8 MiB).
-Matching observations are also included in comma qlog uploads when available.
-Manual --live still writes to stdout. No control messages or driver alerts.
+This branch reads local files only. Historical qlogs may contain embedded rows.
+Regular qlogs lack modelV2. Use a full rlog for fresh replay, one segment at a time.
+No automatic startup, device recording, uploads, control messages or driver alerts.
 Review offline against video. Seconds are relative to the first input sample.
 A predicted stop does not identify a red light. Lead estimates can be wrong.
 Cruise enabled does not identify the controller. stockAeb is an intervention
@@ -20,7 +18,6 @@ and is not a radar track. Brake requests are not measured brake pressure.
 import argparse
 import json
 import math
-import re
 import sys
 from pathlib import Path
 
@@ -112,23 +109,6 @@ class Sensors:
     }
 
 
-def live():
-  import cereal.messaging as messaging
-
-  can = messaging.sub_sock("can")
-  sm = messaging.SubMaster(list(STREAMS + AUX), poll="modelV2")
-  while True:
-    sm.update(250)
-    for name in AUX:
-      if sm.updated[name]:
-        yield sm.logMonoTime[name], name, sm[name] if sm.valid[name] else None
-    for event in messaging.drain_sock(can):
-      yield event.logMonoTime, "can", event.can if event.valid else None
-    if sm.updated["modelV2"]:
-      for name in STREAMS:
-        yield sm.logMonoTime[name], name, sm[name] if sm.valid[name] and sm.alive[name] else None
-
-
 def replay(path):
   from openpilot.tools.lib.logreader import LogReader
 
@@ -172,6 +152,22 @@ def classify(car, radar, model):
           "gas_pressed": car.gasPressed, "stock_aeb_reported": car.stockAeb}
 
 
+def input_faults(latest, stamp):
+  faults = {}
+  for key in STREAMS:
+    if key not in latest:
+      faults[key] = "missing"
+      continue
+    timestamp, value = latest[key]
+    if value is None:
+      faults[key] = "invalid"
+    elif timestamp > stamp:
+      faults[key] = "future"
+    elif stamp - timestamp > 200_000_000:
+      faults[key] = "stale"
+  return faults
+
+
 def observe(samples):
   sensors = Sensors()
   latest = {}
@@ -179,6 +175,8 @@ def observe(samples):
   since = {}
   for stamp, name, data in samples:
     if stamp <= 0:
+      since.clear()
+      last_state = None
       latest.pop(name, None)
       continue
     if origin is None:
@@ -193,12 +191,13 @@ def observe(samples):
       since.clear()
       last_state = None
     previous = stamp
-    valid = all(k in latest and latest[k][1] is not None and abs(stamp - latest[k][0]) <= 200_000_000 for k in STREAMS)
-    row = classify(*(latest[k][1] for k in STREAMS)) if valid else None
+    faults = input_faults(latest, stamp)
+    row = classify(*(latest[k][1] for k in STREAMS)) if not faults else None
     if row is None:
       since.clear()
-      row = {"status": "missing_or_invalid_data"}
-      state = ("invalid",)
+      reasons = faults or {"classification": "invalid_trajectory_or_lead"}
+      row = {"status": "missing_or_invalid_data", "reasons": reasons}
+      state = ("invalid", tuple(reasons.items()))
     else:
       since = {key: since.get(key, stamp) for key in row["candidates"]}
       row["sustained"] = [key for key, start in since.items() if stamp - start >= 500_000_000]
@@ -232,10 +231,19 @@ def self_test():
   assert len(list(observe(frames(True, True)))[-1]["sustained"]) == 3
   assert list(observe(frames(True, stale=True)))[-1]["status"] == "missing_or_invalid_data"
   assert not any(row["sustained"] for row in observe(frames(True, gap=True)))
+  assert input_faults({}, 1) == dict.fromkeys(STREAMS, "missing")
+  assert input_faults({"carState": (2, True), "radarState": (1, None)}, 1) == {
+    "carState": "future", "radarState": "invalid", "modelV2": "missing"}
+  assert list(observe(frames(True, stale=True)))[-1]["reasons"] == {"radarState": "stale"}
+  bad = list(frames(True))
+  bad[-2] = (bad[-2][0], "radarState", None)
+  rejected = list(observe(bad))[-1]
+  assert rejected["reasons"] == {"radarState": "invalid"} and "candidates" not in rejected
   samples = list(frames(True))
   samples[-1][2].velocity.x[2] = float("nan")
   assert list(observe(samples))[-1]["status"] == "missing_or_invalid_data"
   sensors = Sensors()
+  assert "classification" in list(observe(samples))[-1]["reasons"]
   car = samples[0][2]
   car.aEgo, car.steeringTorque, car.steeringAngleDeg = -1.2, 90, 4
   car.leftBlinker, car.rightBlinker = True, False
@@ -261,111 +269,7 @@ def self_test():
   print("Observation self-test passed", file=sys.stderr)
 
 
-OBSERVER_DIR = Path("/data/acpilot/dynamic_coasting")
-ROUTE = r"[0-9a-f]{8}--[0-9a-f]{10}"
 TAG = b"ACPILOT_OBSERVER_V1\n"
-
-
-def route_rows(rows):
-  from openpilot.common.params import Params
-
-  params = Params()
-  route = None
-  for row in rows:
-    if not route:
-      value = params.get("CurrentRoute")
-      if isinstance(value, bytes):
-        value = value.decode("ascii", errors="ignore")
-      if value and re.fullmatch(ROUTE, value):
-        route = value
-    yield {**row, "_route": route}
-
-
-def segment_bounds(raw, event):
-  """Read only boundary messages. Preserve the original Cap'n Proto frames verbatim."""
-  import struct
-
-  offset = 0
-  start = end = tail = None
-  index = 0
-  while offset < len(raw):
-    count = 1 + struct.unpack_from("<I", raw, offset)[0]
-    if count > 64:
-      raise ValueError("Invalid frame")
-    words = sum(struct.unpack_from(f"<{count}I", raw, offset + 4))
-    stop = offset + (1 + count // 2 + words) * 8
-    if stop > len(raw) or not words:
-      raise ValueError("Truncated frame")
-    if index == 1 or stop == len(raw):
-      with event.from_bytes(raw[offset:stop]) as msg:
-        if msg.which() != "sentinel":
-          raise ValueError("Missing segment boundary")
-        kind = str(msg.sentinel.type)
-        if index == 1 and kind in ("startOfRoute", "startOfSegment"):
-          start = msg.logMonoTime
-        if stop == len(raw) and kind in ("endOfRoute", "endOfSegment"):
-          end, tail = msg.logMonoTime, offset
-    offset = stop
-    index += 1
-  if start is None or end is None or end <= start:
-    raise ValueError("Invalid segment times")
-  return start, end, tail
-
-
-def observer_payload(files, start, end):
-  payload = bytearray(TAG)
-  for path in files:
-    if path.is_symlink() or not path.is_file():
-      continue
-    with path.open("rb") as source:
-      for line in source:
-        if not line.endswith(b"\n") or len(line) > 8192:
-          continue
-        match = re.match(rb'\{"mono_ns": (\d+),', line)
-        if match and start <= int(match[1]) < end:
-          if len(payload) + len(line) > 2 * 1024**2:
-            raise ValueError("Oversized observer segment")
-          payload.extend(line)
-        elif match and int(match[1]) >= end:
-          break
-  return bytes(payload) if len(payload) > len(TAG) else None
-
-
-def qlog_copy(filename, directory=OBSERVER_DIR):
-  """Optional in-memory upload copy. No changes to the original or to loggerd."""
-  import io
-
-  path = Path(filename)
-  match = re.fullmatch(f"({ROUTE})--[0-9]+", path.parent.name)
-  if not match or path.name != "qlog.zst":
-    return None
-  files = sorted(directory.glob(f"drive-{match[1]}-*.jsonl"))
-  if not files:
-    return None
-  import zstandard as zstd
-  from cereal import log
-
-  limit = 24 * 1024**2
-  with path.open("rb") as source, zstd.ZstdDecompressor().stream_reader(source) as reader:
-    raw = reader.read(limit + 1)
-  if len(raw) > limit:
-    return None
-  start, end, tail = segment_bounds(raw, log.Event)
-  payload = observer_payload(files, start, end)
-  if payload is None:
-    return None
-  # A single fork-reserved data event at the close of each segment. Each row
-  # carries its own model timestamp. Never publish anything on the vehicle bus.
-  msg = log.Event.new_message(logMonoTime=end, valid=True, customReservedRawData1=payload)
-  dest = io.BytesIO()
-  with zstd.ZstdCompressor(level=1).stream_writer(dest, closefd=False) as writer:
-    writer.write(memoryview(raw)[:tail])
-    writer.write(msg.to_bytes())
-    writer.write(memoryview(raw)[tail:])
-  if dest.tell() > 25_000_000:
-    return None
-  dest.seek(0)
-  return dest
 
 
 def extract(paths):
@@ -383,61 +287,9 @@ def extract(paths):
   return count
 
 
-def record_rows(rows, directory, *, max_bytes=8 * 1024**2, keep=16):
-  """Write private JSONL chunks. Retain only this observer's own recent chunks."""
-  import shutil
-  import time
-
-  directory.mkdir(parents=True, exist_ok=True)
-  output = None
-  active_route = None
-  try:
-    for item in rows:
-      row = dict(item)
-      route = row.pop("_route", None)
-      if not re.fullmatch(ROUTE, route or ""):
-        route = None
-      data = (json.dumps(row, allow_nan=False) + "\n").encode()
-      if len(data) > max_bytes:
-        raise ValueError("Oversized observation")
-      if output is None or route != active_route or output.tell() + len(data) > max_bytes:
-        if output is not None:
-          output.close()
-        if shutil.disk_usage(directory).free < 1024**3:
-          raise OSError("Observer paused: under 1 GiB free")
-        files = sorted(directory.glob("drive-*.jsonl"), key=lambda p: (p.stat().st_mtime_ns, p.name))
-        for old in files[:max(0, len(files) - keep + 1)]:
-          if re.fullmatch(f"drive-(?:{ROUTE}-)?[0-9]+", old.stem) and not old.is_symlink():
-            old.unlink()
-        active_route = route
-        prefix = f"{route}-" if route else ""
-        output = (directory / f"drive-{prefix}{time.time_ns()}.jsonl").open("xb", buffering=0)
-      output.write(data)
-  finally:
-    if output is not None:
-      output.close()
-
-
-def record_drive():
-  import os
-  import time
-
-  os.umask(0o077)
-  os.nice(10)
-  while True:
-    try:
-      record_rows(route_rows(observe(live())), OBSERVER_DIR)
-    except Exception as exc:
-      # Storage and input errors are local to this subscriber. SIGINT still exits.
-      print(f"Dynamic Coasting observer paused: {exc}", file=sys.stderr, flush=True)
-    time.sleep(30)
-
-
 def main():
   parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
   mode = parser.add_mutually_exclusive_group(required=True)
-  mode.add_argument("--record", action="store_true", help="Device manager only: save local observations")
-  mode.add_argument("--live", action="store_true")
   mode.add_argument("--replay", type=Path)
   mode.add_argument("--extract", type=Path, nargs="+", help="Extract observer rows from downloaded comma qlogs")
   mode.add_argument("--self-test", action="store_true")
@@ -446,14 +298,11 @@ def main():
     if not extract(args.extract):
       parser.error("No ACpilot observer data in these segments")
     return
-  if args.record:
-    record_drive()
-    return
   if args.self_test:
     self_test()
     return
   count = 0
-  for row in observe(live() if args.live else replay(args.replay)):
+  for row in observe(replay(args.replay)):
     print(json.dumps(row, allow_nan=False), flush=True)
     count += 1
   if not count:
