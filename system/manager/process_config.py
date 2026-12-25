@@ -1,7 +1,6 @@
 import os
 import operator
 import platform
-import sys
 
 from cereal import car, custom
 from openpilot.common.params import Params
@@ -148,7 +147,6 @@ procs = [
   PythonProcess("maneuversd", "tools.longitudinal_maneuvers.maneuversd", long_maneuver),
   PythonProcess("lateral_maneuversd", "tools.lateral_maneuvers.lateral_maneuversd", lat_maneuver),
   PythonProcess("radard", "selfdrive.controls.radard", only_onroad),
-  NativeProcess("dynamic_coasting", ".", [sys.executable, "-m", "tools.dynamic_coasting", "--record"], iscar, enabled=not PC),
   PythonProcess("hardwared", "system.hardware.hardwared", always_run),
   PythonProcess("modem", "system.hardware.tici.modem", always_run, enabled=TICI),
   PythonProcess("tombstoned", "system.tombstoned", always_run, enabled=not PC),
