@@ -35,7 +35,10 @@ PAGES = {
            ("storage free", "storage"), ("upload mode", "upload_mode")),
   "coasting": (("analysis mode", "coast_mode"), ("model messages", "modelV2"),
                ("vehicle state", "carState"), ("radar messages", "radarState"),
-               ("lead source", "lead")),
+               ("lead source", "lead"), ("telemetry session", "observer_state"),
+               ("sample count", "observer_samples"), ("missing/stale", "observer_missing"),
+               ("radar-associated", "observer_radar"), ("vision-only", "observer_vision"),
+               ("no lead reported", "observer_no_lead")),
 }
 
 
@@ -140,7 +143,54 @@ def parked_evidence(sm, now):
     return "Locked: incomplete evidence"
 
 
-def snapshot(sm, now=None):
+class RuntimeObservation:
+  """2 Hz in-memory UI telemetry coverage. No persistence, alerts or controls."""
+  def __init__(self):
+    self.active = False
+    self.last = None
+    self.counts = None
+
+  def update(self, sm, started, now, received_since_started):
+    if started is not True:
+      self.active = False
+      return
+    if not self.active:
+      self.active = True
+      self.last = None
+      self.counts = dict(samples=0, missing=0, radar=0, vision=0, no_lead=0)
+    if self.last is not None and 0 <= now - self.last < 0.5:
+      return
+    self.last = now
+    self.counts["samples"] += 1
+    try:
+      topics = ("carState", "radarState", "modelV2")
+      if not all(received_since_started(t) and topic_state(sm, t, now, 0.5) == RECEIVING for t in topics):
+        self.counts["missing"] += 1
+        return
+      lead = sm["radarState"].leadOne
+      if lead.present is True:
+        if lead.radar is True:
+          self.counts["radar"] += 1
+        elif lead.radar is False:
+          self.counts["vision"] += 1
+        else:
+          self.counts["missing"] += 1
+      elif lead.present is False:
+        self.counts["no_lead"] += 1
+      else:
+        self.counts["missing"] += 1
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+      self.counts["missing"] += 1
+
+  def report(self):
+    counts = self.counts or {}
+    state = "Live session" if self.active else "Last session" if counts else "No session"
+    return {"observer_state": state,
+            **{f"observer_{k}": str(counts[k]) if k in counts else UNKNOWN
+               for k in ("samples", "missing", "radar", "vision", "no_lead")}}
+
+
+def snapshot(sm, now=None, observer=None):
   """Only local, currently available message fields. No persistence or actuation."""
   now = time.monotonic() if now is None else now
   def read(topic, converter, max_age=2.0):
@@ -188,4 +238,5 @@ def snapshot(sm, now=None):
     "upload_mode": "Upstream logging only",
     "coast_mode": "Offline replay only",
   })
+  result.update((observer if observer is not None else RuntimeObservation()).report())
   return result
