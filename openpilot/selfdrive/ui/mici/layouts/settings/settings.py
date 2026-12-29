@@ -53,8 +53,8 @@ class SettingsLayout(NavScroller):
     appearance_panel = _section(
       BigParamControl("compass", "Compass", description="Show GPS course only when a reliable fix is available."),
       BigParamControl("rainbow path", "RainbowMode", description="Color the engaged factory-ACC path. Standard warning colors are unchanged."),
-      _pending("turn signals"),
-      _pending("blind spot indicators"),
+      BigParamControl("turn signals", "ShowTurnSignals", description="Supplemental indicators for reported vehicle turn signals."),
+      BigParamControl("blind spot indicators", "BlindSpot", description="Show reported positive blind spot warnings. Never use this display to determine that a lane is clear."),
       BigParamControl("torque bar", "TorqueBar", description="Show the upstream steering utilization display. Critical alerts take priority."),
       _entry("units", self._device_panel),
     )
@@ -66,7 +66,7 @@ class SettingsLayout(NavScroller):
       _pending("stable / beta", "validation required"),
       _entry("device", self._device_panel, gui_app.texture("icons_mici/settings/device_icon.png", 72, 58)),
       _entry("network", NetworkLayoutMici(), gui_app.texture("icons_mici/settings/network/wifi_strength_full.png", 76, 56)),
-      _entry("software", SoftwareLayoutMici(), gui_app.texture("icons_mici/settings/software.png", 64, 75)),
+      _entry("ACpilot software", SoftwareLayoutMici(), gui_app.texture("icons_mici/settings/software.png", 64, 75)),
       _entry("firehose", FirehoseLayout(), gui_app.texture("icons_mici/settings/firehose.png", 52, 62)),
     )
     # Keep the top-level pairing-scroll anchor and original pairing workflow.
