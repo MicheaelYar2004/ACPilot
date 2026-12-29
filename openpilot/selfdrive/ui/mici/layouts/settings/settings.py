@@ -1,4 +1,8 @@
+import time
+
 from openpilot.common.params import Params
+from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.selfdrive.ui.mici.layouts.settings.acpilot_diagnostics import PAGES, snapshot
 from openpilot.system.ui.widgets.scroller import NavScroller
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigParamControl
 from openpilot.selfdrive.ui.mici.layouts.settings.driving import DrivingLayoutMici
@@ -35,6 +39,31 @@ def _pending(text, status="not available yet"):
   return button
 
 
+class DiagnosticsLayout(NavScroller):
+  """Native diagnostic cards refresh local telemetry; never send commands."""
+  def __init__(self, page):
+    super().__init__()
+    self._last_refresh = -1.0
+    self._cards = []
+    for title, key in PAGES[page]:
+      card = BigButton(title, "Unknown")
+      card.set_enabled(False)
+      self._cards.append((key, card))
+    self._scroller.add_widgets([card for _, card in self._cards])
+
+  def _update_state(self):
+    super()._update_state()
+    now = time.monotonic()
+    if self._last_refresh >= 0 and now - self._last_refresh < 0.5:
+      return
+    self._last_refresh = now
+    values = snapshot(ui_state.sm, now)
+    for key, card in self._cards:
+      value = values.get(key, "Unknown")
+      if value != card.get_value():
+        card.set_value(value)
+
+
 class SettingsLayout(NavScroller):
   def __init__(self):
     super().__init__()
@@ -45,7 +74,7 @@ class SettingsLayout(NavScroller):
       _entry("driving controls", DrivingLayoutMici()),
       _pending("green light alert"),
       _pending("lead departure alert"),
-      _pending("factory ACC status", "read-only pending"),
+      _entry("factory ACC status", DiagnosticsLayout("acc")),
     )
     driving_btn = _entry("driving", driving_panel, gui_app.texture("icons_mici/wheel.png", 64, 64), top_level=True)
 
@@ -73,16 +102,16 @@ class SettingsLayout(NavScroller):
     self._device_button = _entry("system", system_panel, gui_app.texture("icons_mici/settings/device_icon.png", 72, 58), top_level=True)
 
     testing_panel = _section(
-      _pending("system health", "diagnostics pending"),
+      _entry("system health", DiagnosticsLayout("system")),
       _pending("built-in sound test", "audio port pending"),
     )
     diagnostics_panel = _section(
       _entry("system testing", testing_panel),
-      _pending("vehicle sensors", "read-only pending"),
-      _pending("steering diagnostics", "read-only pending"),
-      _pending("dynamic coasting", "observation pending"),
-      _pending("AI diagnostics", "offline only"),
-      _pending("diagnostic logs"),
+      _entry("vehicle sensors", DiagnosticsLayout("vehicle")),
+      _entry("steering diagnostics", DiagnosticsLayout("steering")),
+      _entry("dynamic coasting", DiagnosticsLayout("coasting")),
+      _entry("AI diagnostics", DiagnosticsLayout("ai")),
+      _entry("diagnostic logs", DiagnosticsLayout("logs")),
       _entry("advanced diagnostics", DeveloperLayoutMici(), gui_app.texture("icons_mici/settings/developer_icon.png", 64, 60)),
     )
     diagnostics_btn = _entry("diagnostics", diagnostics_panel, top_level=True)
