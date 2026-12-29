@@ -5,6 +5,8 @@ on:
     paths:
       - tools/acpilot_migration.py
       - tools/acpilot_appearance_test.py
+      - tools/acpilot_diagnostics_test.py
+      - openpilot/selfdrive/ui/mici/layouts/settings/acpilot_diagnostics.py
       - tools/acpilot_observer.py
       - tools/acpilot_sound_audit.py
       - openpilot/common/params_keys.h
@@ -34,6 +36,10 @@ jobs:
         run: python3 -m py_compile openpilot/selfdrive/ui/ui_state.py openpilot/selfdrive/ui/mici/onroad/{augmented_road_view,hud_renderer,model_renderer}.py
       - name: Run offline coasting observer tests
         run: python3 tools/acpilot_observer.py --self-test
+      - name: Run native diagnostics regression checks
+        run: python3 tools/acpilot_diagnostics_test.py
+      - name: Compile native diagnostics module
+        run: python3 -m py_compile openpilot/selfdrive/ui/mici/layouts/settings/acpilot_diagnostics.py
       - name: Read pinned Stable alert assets only
         uses: actions/checkout@v4
         with:
