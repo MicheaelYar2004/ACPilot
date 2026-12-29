@@ -10,6 +10,7 @@ UNKNOWN = "Unknown"
 RECEIVING = "Receiving"
 
 PAGES = {
+  "channel": (("parked evidence", "park_evidence"), ("switch availability", "channel_gate")),
   "system": (("device state", "deviceState"), ("panda messages", "pandaStates"),
              ("manager messages", "managerState"), ("expected services", "processes"),
              ("storage free", "storage"), ("memory use", "memory"),
@@ -111,6 +112,34 @@ def steering_fault(car):
   return "None reported"
 
 
+def parked_evidence(sm, now):
+  """Read-only gate observation, not permission to update or reboot.
+
+  Explicit fresh park gear, zero speed, no ignition, no controls, and
+  healthy message metadata are required. Offroad alone is not sufficient.
+  Vehicle messages may disappear when ignition goes off; remain locked.
+  """
+  topics = {"carState": 0.5, "pandaStates": 0.5, "selfdriveState": 0.5, "deviceState": 2.0}
+  if any(topic_state(sm, name, now, age) != RECEIVING for name, age in topics.items()):
+    return "Locked: missing/stale evidence"
+  try:
+    cs, pandas, ss, device = (sm[name] for name in topics)
+    if (not len(pandas) or any(str(p.pandaType) == "unknown" or p.heartbeatLost is not False
+                              or str(p.faultStatus) != "none" or len(p.faults) for p in pandas)):
+      return "Locked: panda state uncertain"
+    speed = cs.vEgo
+    if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not math.isfinite(speed):
+      return "Locked: speed uncertain"
+    if (str(cs.gearShifter) != "park" or speed != 0 or cs.cruiseState.enabled is not False
+        or ss.enabled is not False or ss.active is not False or str(ss.state) != "disabled"
+        or device.started is not False or any(p.ignitionLine is not False or p.ignitionCan is not False
+                                              or p.controlsAllowed is not False for p in pandas)):
+      return "Locked: vehicle not verified parked"
+    return "Park evidence observed; still locked"
+  except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+    return "Locked: incomplete evidence"
+
+
 def snapshot(sm, now=None):
   """Only local, currently available message fields. No persistence or actuation."""
   now = time.monotonic() if now is None else now
@@ -124,6 +153,8 @@ def snapshot(sm, now=None):
   result = {topic: topic_state(sm, topic, now) for topic in (
     "deviceState", "pandaStates", "managerState", "driverMonitoringState", "carState", "modelV2", "radarState", "driverStateV2")}
   result.update({
+    "park_evidence": parked_evidence(sm, now),
+    "channel_gate": "Locked: bench and recovery pending",
     "processes": read("managerState", process_summary),
     "storage": read("deviceState", lambda d: number(d.freeSpacePercent, "%", low=0, high=100)),
     "memory": read("deviceState", lambda d: number(d.memoryUsagePercent, "%", low=0, high=100)),
