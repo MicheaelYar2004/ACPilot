@@ -6,6 +6,7 @@ on:
       - tools/acpilot_migration.py
       - tools/acpilot_appearance_test.py
       - tools/acpilot_observer.py
+      - tools/acpilot_sound_audit.py
       - openpilot/common/params_keys.h
       - openpilot/selfdrive/ui/ui_state.py
       - openpilot/selfdrive/ui/mici/onroad/**
@@ -33,3 +34,20 @@ jobs:
         run: python3 -m py_compile openpilot/selfdrive/ui/ui_state.py openpilot/selfdrive/ui/mici/onroad/{augmented_road_view,hud_renderer,model_renderer}.py
       - name: Run offline coasting observer tests
         run: python3 tools/acpilot_observer.py --self-test
+      - name: Read pinned Stable alert assets only
+        uses: actions/checkout@v4
+        with:
+          ref: bfcd2ec602a6d97a532ade0d3c844ff18ba61944
+          path: legacy-sound-source
+          sparse-checkout: selfdrive/assets/sounds
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Validate and stage exact legacy WAVs
+        run: python3 tools/acpilot_sound_audit.py --source legacy-sound-source/selfdrive/assets/sounds --output "$RUNNER_TEMP/acpilot-sounds-preview"
+      - name: Store offline-only sound preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: acpilot-sounds-preview-not-for-installation
+          path: ${{ runner.temp }}/acpilot-sounds-preview
+          retention-days: 7
