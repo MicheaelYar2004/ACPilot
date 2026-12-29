@@ -57,9 +57,67 @@ def classify(car, radar, model):
           "steering_torque_native": finite(getattr(car, "steeringTorque", None))}
 
 
+class LeadDepartureResearch:
+  """Offline candidate only; not proof of lead identity, signal phase, or clear road."""
+  def __init__(self):
+    self.reset()
+
+  def reset(self):
+    self.stamp = None
+    self.stopped_since = None
+    self.baseline = None
+    self.armed = False
+    self.emitted = False
+
+  def update(self, stamp, row):
+    if self.stamp is not None and (stamp <= self.stamp or stamp - self.stamp > MAX_GAP_NS):
+      self.reset()
+    self.stamp = stamp
+    speed, distance, relative = (row.get(k) for k in ("speed_mps", "lead_m", "relative_mps"))
+    if (row.get("lead_radar_associated") is not True or speed is None or not 0 <= speed <= 0.2
+        or distance is None or not 1 <= distance <= 35 or relative is None
+        or row.get("gas_pressed") is not False or row.get("stock_aeb_reported") is not False):
+      self.reset()
+      return False
+    if not self.armed:
+      if abs(relative) <= 0.3:
+        if self.stopped_since is None:
+          self.stopped_since, self.baseline = stamp, distance
+        elif abs(distance - self.baseline) > 0.75:
+          self.stopped_since, self.baseline = stamp, distance
+        elif stamp - self.stopped_since >= 1_000_000_000:
+          self.armed = True
+      else:
+        self.stopped_since, self.baseline = None, None
+      return False
+    if distance < self.baseline - 0.75 or relative < -0.3:
+      self.reset()
+      return False
+    if not self.emitted and relative >= 0.8 and distance - self.baseline >= 2:
+      self.emitted = True
+      return True
+    return False
+
+
+def summarize(rows):
+  """Shareable counts only: no coordinates, route IDs, VIN, timestamps, or footage."""
+  counts = {"frames": 0, "invalid_frames": 0, "radar_associated_frames": 0,
+            "vision_only_frames": 0, "lead_departure_candidates": 0, "sustained_frames": {}}
+  for row in rows:
+    counts["frames"] += 1
+    counts["invalid_frames"] += row.get("status") != "observing"
+    counts["radar_associated_frames"] += row.get("lead_radar_associated") is True
+    counts["vision_only_frames"] += row.get("lead_radar_associated") is False
+    counts["lead_departure_candidates"] += row.get("lead_departure_candidate") is True
+    for flag in row.get("sustained", []):
+      counts["sustained_frames"][flag] = counts["sustained_frames"].get(flag, 0) + 1
+  return counts
+
+
 def observe(samples):
   latest, since = {}, {}
-  origin = previous = None
+  origin = previous = previous_radar = None
+  departure = LeadDepartureResearch()
   for stamp, name, value in samples:
     if name not in STREAMS:
       continue
@@ -72,6 +130,8 @@ def observe(samples):
       continue
     if previous is not None and (stamp <= previous or stamp - previous > MAX_GAP_NS):
       since.clear()
+      departure.reset()
+      previous_radar = None
     previous = stamp
     fresh = all(k in latest and latest[k][1] is not None and 0 <= stamp - latest[k][0] <= FRESH_NS for k in STREAMS)
     try:
@@ -80,10 +140,16 @@ def observe(samples):
       row = None
     if row is None:
       since.clear()
+      departure.reset()
+      previous_radar = None
       row = {"status": "missing_or_invalid_data", "candidates": [], "sustained": []}
     else:
       since = {flag: since.get(flag, stamp) for flag in row["candidates"]}
       row.update(status="observing", sustained=[flag for flag, start in since.items() if stamp - start >= SUSTAIN_NS])
+    row["lead_departure_candidate"] = False
+    if row["status"] == "observing" and latest["radarState"][0] != previous_radar:
+      previous_radar = latest["radarState"][0]
+      row["lead_departure_candidate"] = departure.update(previous_radar, row)
     yield {"mono_ns": stamp, "seconds": round((stamp - origin) / 1e9, 3), **row}
 
 
@@ -134,14 +200,45 @@ class ObserverTests(unittest.TestCase):
     self.assertTrue(all(not row["sustained"] for row in observe(self.frames(stop=True, gap=True))))
 
 
+  def test_lead_departure_requires_stationary_history_and_radar(self):
+    def row(distance=6, relative=0, **kwargs):
+      return dict({"speed_mps": 0, "lead_m": distance, "relative_mps": relative,
+                   "lead_radar_associated": True, "gas_pressed": False, "stock_aeb_reported": False}, **kwargs)
+    for bad in ({"lead_radar_associated": False}, {"speed_mps": 1}, {"gas_pressed": True}, {"stock_aeb_reported": True}, {"lead_m": None}):
+      tracker = LeadDepartureResearch()
+      for i in range(11):
+        self.assertFalse(tracker.update(1_000_000_000 + i * 100_000_000, row()))
+      self.assertFalse(tracker.update(2_100_000_000, row(8.1, 1, **bad)))
+    tracker = LeadDepartureResearch()
+    self.assertFalse(tracker.update(1_000_000_000, row(9, 1)))
+    for i in range(12):
+      self.assertFalse(tracker.update(1_100_000_000 + i * 100_000_000, row()))
+    self.assertTrue(tracker.update(2_300_000_000, row(8.1, 1)))
+    self.assertFalse(tracker.update(2_400_000_000, row(9, 1)))
+    self.assertFalse(tracker.update(3_000_000_000, row(10, 1)))
+
+  def test_summary_excludes_route_identifiers(self):
+    summary = summarize([{"status": "observing", "lead_radar_associated": True,
+                          "lead_departure_candidate": True, "sustained": ["closing_gap"],
+                          "mono_ns": 42, "route": "private", "vin": "private"}, {"status": "missing_or_invalid_data"}])
+    self.assertEqual(summary, {"frames": 2, "invalid_frames": 1, "radar_associated_frames": 1,
+                               "vision_only_frames": 0, "lead_departure_candidates": 1,
+                               "sustained_frames": {"closing_gap": 1}})
+
+
 def main():
   parser = argparse.ArgumentParser(description=__doc__)
   group = parser.add_mutually_exclusive_group(required=True)
   group.add_argument("--self-test", action="store_true")
   group.add_argument("--replay", type=Path, help="Local rlog or qlog file; no remote routes")
+  parser.add_argument("--summary", action="store_true", help="Privacy-minimized aggregate counts instead of frame rows")
   args = parser.parse_args()
+  if args.summary and not args.replay:
+    parser.error("--summary requires --replay")
   if args.self_test:
     unittest.main(argv=[__file__], verbosity=2)
+  elif args.summary:
+    print(json.dumps(summarize(observe(replay(args.replay))), allow_nan=False))
   else:
     for row in observe(replay(args.replay)):
       print(json.dumps(row, allow_nan=False))
