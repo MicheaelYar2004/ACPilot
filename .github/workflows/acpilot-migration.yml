@@ -1,0 +1,21 @@
+name: ACpilot offline migration tests
+on:
+  push:
+    branches: [beta]
+    paths:
+      - tools/acpilot_migration.py
+      - .github/workflows/acpilot-migration.yml
+permissions:
+  contents: read
+jobs:
+  offline-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Run isolated unit tests
+        run: python3 tools/acpilot_migration.py
