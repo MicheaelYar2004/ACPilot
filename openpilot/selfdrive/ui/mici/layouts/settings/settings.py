@@ -1,6 +1,6 @@
 from openpilot.common.params import Params
 from openpilot.system.ui.widgets.scroller import NavScroller
-from openpilot.selfdrive.ui.mici.widgets.button import BigButton
+from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigParamControl
 from openpilot.selfdrive.ui.mici.layouts.settings.driving import DrivingLayoutMici
 from openpilot.selfdrive.ui.mici.layouts.settings.network.network_layout import NetworkLayoutMici
 from openpilot.selfdrive.ui.mici.layouts.settings.device.device_layout import DeviceLayoutMici
@@ -51,11 +51,11 @@ class SettingsLayout(NavScroller):
 
     self._device_panel = DeviceLayoutMici()
     appearance_panel = _section(
-      _pending("compass"),
-      _pending("rainbow path"),
+      BigParamControl("compass", "Compass", description="Show GPS course only when a reliable fix is available."),
+      BigParamControl("rainbow path", "RainbowMode", description="Color the engaged factory-ACC path. Standard warning colors are unchanged."),
       _pending("turn signals"),
       _pending("blind spot indicators"),
-      _pending("torque bar"),
+      BigParamControl("torque bar", "TorqueBar", description="Show the upstream steering utilization display. Critical alerts take priority."),
       _entry("units", self._device_panel),
     )
     appearance_btn = _entry("appearance", appearance_panel, top_level=True)
