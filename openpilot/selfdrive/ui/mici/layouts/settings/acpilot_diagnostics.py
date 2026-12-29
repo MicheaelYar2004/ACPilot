@@ -144,20 +144,26 @@ def parked_evidence(sm, now):
 
 
 class RuntimeObservation:
-  """2 Hz in-memory UI telemetry coverage. No persistence, alerts or controls."""
+  """2 Hz read-only telemetry coverage; optional bounded aggregate log payloads."""
   def __init__(self):
     self.active = False
     self.last = None
     self.counts = None
+    self.next_report_at = None
+    self.end_report_pending = False
 
   def update(self, sm, started, now, received_since_started):
     if started is not True:
+      if self.active:
+        self.end_report_pending = True
       self.active = False
       return
     if not self.active:
       self.active = True
       self.last = None
       self.counts = dict(samples=0, missing=0, radar=0, vision=0, no_lead=0)
+      self.next_report_at = now + 30.0
+      self.end_report_pending = False
     if self.last is not None and 0 <= now - self.last < 0.5:
       return
     self.last = now
@@ -181,6 +187,20 @@ class RuntimeObservation:
         self.counts["missing"] += 1
     except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
       self.counts["missing"] += 1
+
+  def take_log_report(self, now):
+    """Consume a periodic or final aggregate only; no identifiers or raw telemetry."""
+    if self.counts is None:
+      return None
+    if self.end_report_pending:
+      self.end_report_pending = False
+      phase = "end"
+    elif self.active and self.next_report_at is not None and now >= self.next_report_at:
+      self.next_report_at = now + 30.0
+      phase = "periodic"
+    else:
+      return None
+    return {"schema": 1, "phase": phase, "counts": dict(self.counts)}
 
   def report(self):
     counts = self.counts or {}
@@ -235,7 +255,7 @@ def snapshot(sm, now=None, observer=None):
     "loggerd": read("managerState", lambda d: process_state(d, "loggerd")),
     "uploader": read("managerState", lambda d: process_state(d, "uploader")),
     "ai_mode": "Read-only / no AI control",
-    "upload_mode": "Upstream logging only",
+    "upload_mode": "Standard log/upload policy",
     "coast_mode": "Offline replay only",
   })
   result.update((observer if observer is not None else RuntimeObservation()).report())
