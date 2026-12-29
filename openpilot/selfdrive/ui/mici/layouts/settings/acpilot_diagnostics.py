@@ -1,0 +1,160 @@
+"""ACpilot read-only diagnostic presentation for native openpilot v1.0.
+
+No publisher, Params writes, device control, CAN access, or health certification.
+Missing and invalid telemetry stays unknown; displayed statuses are observations.
+"""
+import math
+import time
+
+UNKNOWN = "Unknown"
+RECEIVING = "Receiving"
+
+PAGES = {
+  "system": (("device state", "deviceState"), ("panda messages", "pandaStates"),
+             ("manager messages", "managerState"), ("expected services", "processes"),
+             ("storage free", "storage"), ("memory use", "memory"),
+             ("device temperature", "thermal"), ("panda fault report", "panda_fault"),
+             ("driver monitoring", "driverMonitoringState"), ("calibration", "calibration")),
+  "vehicle": (("vehicle state", "carState"), ("speed", "speed"), ("gear", "gear"),
+              ("brake pedal", "brake"), ("accelerator", "gas"), ("cruise state", "cruise"),
+              ("longitudinal config", "long_config"), ("blind spot support", "bsm"),
+              ("radar objects", "radar_config"), ("lead source", "lead"),
+              ("stock AEB report", "aeb"), ("GPS messages", "gps")),
+  "steering": (("vehicle state", "carState"), ("steering angle", "steering_angle"),
+               ("steering torque", "steering_torque"), ("driver steering", "steering_pressed"),
+               ("steering fault report", "steer_fault"), ("configured min speed", "min_steer"),
+               ("lateral control", "lat_active"), ("reported torque output", "torque_output")),
+  "acc": (("cruise state", "cruise"), ("set speed", "cruise_speed"),
+          ("longitudinal config", "long_config"), ("longitudinal active", "long_active"),
+          ("radar objects", "radar_config"), ("lead source", "lead"), ("stock AEB report", "aeb")),
+  "ai": (("model messages", "modelV2"), ("driver monitoring", "driverMonitoringState"),
+         ("road camera", "road_camera"), ("driver camera", "driverStateV2"),
+         ("calibration", "calibration"), ("analysis mode", "ai_mode")),
+  "logs": (("manager messages", "managerState"), ("loggerd", "loggerd"), ("uploader", "uploader"),
+           ("storage free", "storage"), ("upload mode", "upload_mode")),
+  "coasting": (("analysis mode", "coast_mode"), ("model messages", "modelV2"),
+               ("vehicle state", "carState"), ("radar messages", "radarState"),
+               ("lead source", "lead")),
+}
+
+
+def topic_state(sm, topic, now, max_age=2.0):
+  try:
+    if sm.recv_frame[topic] <= 0:
+      return "Not observed"
+    if not sm.alive[topic] or not 0 <= now - sm.recv_time[topic] <= max_age:
+      return "Stale / offline"
+    if not sm.valid[topic]:
+      return "Invalid"
+    return RECEIVING
+  except (AttributeError, KeyError, TypeError, ValueError):
+    return UNKNOWN
+
+
+def value(sm, topic, now, converter, max_age=2.0):
+  if topic_state(sm, topic, now, max_age) != RECEIVING:
+    return UNKNOWN
+  try:
+    return converter(sm[topic])
+  except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+    return UNKNOWN
+
+
+def number(raw, unit, factor=1.0, low=None, high=None):
+  if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
+    return UNKNOWN
+  if (low is not None and raw < low) or (high is not None and raw > high):
+    return UNKNOWN
+  return f"{raw * factor:.1f} {unit}"
+
+
+def flag(raw, yes, no):
+  return yes if raw is True else no if raw is False else UNKNOWN
+
+
+def process_state(manager, name):
+  matches = [p for p in manager.processes if p.name == name]
+  if len(matches) != 1:
+    return UNKNOWN
+  p = matches[0]
+  if p.running:
+    return "Running"
+  return "Expected / stopped" if p.shouldBeRunning else "Idle by design"
+
+
+def process_summary(manager):
+  expected = [p for p in manager.processes if p.shouldBeRunning]
+  if not expected:
+    return "None expected"
+  return f"{sum(p.running for p in expected)}/{len(expected)} running"
+
+
+def panda_faults(pandas):
+  if not len(pandas) or any(str(p.pandaType) == "unknown" for p in pandas):
+    return UNKNOWN
+  fault = any(p.heartbeatLost or str(p.faultStatus) != "none" or len(p.faults) for p in pandas)
+  return "Fault reported" if fault else "None reported"
+
+
+def lead_source(radar):
+  lead = radar.leadOne
+  if not lead.present:
+    return "No lead reported"
+  return "Radar-associated" if lead.radar else "Vision-only"
+
+
+def steering_fault(car):
+  if car.steerFaultPermanent:
+    return "Permanent reported"
+  if car.steerFaultTemporary:
+    return "Temporary reported"
+  return "None reported"
+
+
+def snapshot(sm, now=None):
+  """Only local, currently available message fields. No persistence or actuation."""
+  now = time.monotonic() if now is None else now
+  def read(topic, converter, max_age=2.0):
+    return value(sm, topic, now, converter, max_age)
+  def cp(converter):
+    # carParams is slow and may be absent offroad; do not infer vehicle status.
+    return read("carParams", converter, 70.0)
+  def cs(converter):
+    return read("carState", converter, 0.5)
+  result = {topic: topic_state(sm, topic, now) for topic in (
+    "deviceState", "pandaStates", "managerState", "driverMonitoringState", "carState", "modelV2", "radarState", "driverStateV2")}
+  result.update({
+    "processes": read("managerState", process_summary),
+    "storage": read("deviceState", lambda d: number(d.freeSpacePercent, "%", low=0, high=100)),
+    "memory": read("deviceState", lambda d: number(d.memoryUsagePercent, "%", low=0, high=100)),
+    "thermal": read("deviceState", lambda d: str(d.thermalStatus)),
+    "panda_fault": read("pandaStates", panda_faults),
+    "calibration": read("extrinsicsCalibration", lambda d: str(d.calStatus)),
+    "speed": cs(lambda d: number(d.vEgo, "mph", 2.236936, 0)),
+    "gear": cs(lambda d: str(d.gearShifter)),
+    "brake": cs(lambda d: flag(d.brakePressed, "Pressed", "Not pressed")),
+    "gas": cs(lambda d: flag(d.gasPressed, "Pressed", "Not pressed")),
+    "cruise": cs(lambda d: flag(d.cruiseState.enabled, "Enabled reported", "Not enabled")),
+    "cruise_speed": cs(lambda d: number(d.cruiseState.speed, "mph", 2.236936, 0) if d.cruiseState.enabled else "Not enabled"),
+    "long_config": cp(lambda d: flag(d.openpilotLongitudinalControl, "openpilot configured", "Stock configured")),
+    "bsm": cp(lambda d: flag(d.enableBsm, "Reported supported", "Not supported")),
+    "radar_config": cp(lambda d: flag(d.radarUnavailable, "Unavailable", "Configured available")),
+    "lead": read("radarState", lead_source, 0.5),
+    "aeb": cs(lambda d: flag(d.stockAeb, "Intervention reported", "Not reported")),
+    "gps": RECEIVING if any(topic_state(sm, t, now) == RECEIVING for t in ("gpsLocation", "gpsLocationExternal")) else "No fresh GPS",
+    "steering_angle": cs(lambda d: number(d.steeringAngleDeg, "deg")),
+    "steering_torque": cs(lambda d: number(d.steeringTorque, "native units")),
+    "steering_pressed": cs(lambda d: flag(d.steeringPressed, "Reported", "Not reported")),
+    "steer_fault": cs(steering_fault),
+    "min_steer": cp(lambda d: number(d.minSteerSpeed, "mph", 2.236936, 0)),
+    "lat_active": read("carControl", lambda d: flag(d.latActive, "Reported active", "Not active"), 0.5),
+    "long_active": read("carControl", lambda d: flag(d.longActive, "Reported active", "Not active"), 0.5),
+    "torque_output": read("carOutput", lambda d: number(d.actuatorsOutput.torque, "normalized"), 0.5),
+    "road_camera": topic_state(sm, "narrowRoadCameraState", now),
+    "loggerd": read("managerState", lambda d: process_state(d, "loggerd")),
+    "uploader": read("managerState", lambda d: process_state(d, "uploader")),
+    "ai_mode": "Read-only / no AI control",
+    "upload_mode": "Upstream logging only",
+    "coast_mode": "Offline replay only",
+  })
+  return result
