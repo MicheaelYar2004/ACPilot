@@ -10,6 +10,7 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import drop_realtime
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.ui.lib.prime_state import PrimeState
+from openpilot.selfdrive.ui.mici.layouts.settings.acpilot_diagnostics import RuntimeObservation
 from openpilot.selfdrive.ui.lib.notifications import Notifications
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.common.hardware import HARDWARE, PC
@@ -80,6 +81,7 @@ class UIState:
     )
 
     self.prime_state = PrimeState()
+    self.acpilot_observer = RuntimeObservation()
     self.notifications = Notifications()
 
     # UI Status tracking
@@ -161,6 +163,7 @@ class UIState:
     self.sm.update(0)
     self._update_state()
     self._update_status()
+    self.acpilot_observer.update(self.sm, self.started, time.monotonic(), self.received_since_started)
     self._update_chestnut_state()
     device.update()
 
