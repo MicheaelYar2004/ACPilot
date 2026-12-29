@@ -72,8 +72,8 @@ class SettingsLayout(NavScroller):
     # Preserve upstream driving controls and driver monitoring without changes.
     driving_panel = _section(
       _entry("driving controls", DrivingLayoutMici()),
-      _pending("green light alert"),
-      _pending("lead departure alert"),
+      _pending("green light alert", "no validated signal source"),
+      _pending("lead departure alert", "offline research only"),
       _entry("factory ACC status", DiagnosticsLayout("acc")),
     )
     driving_btn = _entry("driving", driving_panel, gui_app.texture("icons_mici/wheel.png", 64, 64), top_level=True)
@@ -92,7 +92,7 @@ class SettingsLayout(NavScroller):
     # No update-channel writes or reboot callbacks until both device channels
     # and recovery are validated. Existing upstream updater is unchanged.
     system_panel = _section(
-      _pending("stable / beta", "validation required"),
+      _entry("stable / beta status", DiagnosticsLayout("channel")),
       _entry("device", self._device_panel, gui_app.texture("icons_mici/settings/device_icon.png", 72, 58)),
       _entry("network", NetworkLayoutMici(), gui_app.texture("icons_mici/settings/network/wifi_strength_full.png", 76, 56)),
       _entry("ACpilot software", SoftwareLayoutMici(), gui_app.texture("icons_mici/settings/software.png", 64, 75)),
