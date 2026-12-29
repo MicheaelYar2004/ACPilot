@@ -275,6 +275,8 @@ class AugmentedRoadView(CameraView):
     self._driver_state_renderer.set_warning(warning and event in DM_ALERTS and (ui_state.status != UIStatus.DISENGAGED or ui_state.always_on_dm))
     self._alert_renderer.render(self._content_rect)
     self._hud_renderer.render(self._content_rect)
+    if alert_to_render is None and not show_navigation:
+      self._render_acpilot_compass(self._content_rect)
 
     self._confidence_ball.set_hidden(show_navigation or (alert_to_render is not None and not not_animating_out))
     self._confidence_ball.render(self._content_rect)
@@ -293,6 +295,30 @@ class AugmentedRoadView(CameraView):
       self._navigation.render(rl.Rectangle(self._content_rect.x + self._content_rect.width, self.rect.y, PANEL_WIDTH, self.rect.height))
 
     self._bookmark_icon.render(self.rect)
+
+  def _render_acpilot_compass(self, rect: rl.Rectangle):
+    # GPS course is advisory only. Do not claim a heading from stale,
+    # stationary, inaccurate, or unavailable sensor data.
+    if not ui_state.acpilot_compass:
+      return
+    sm = ui_state.sm
+    for service in ("gpsLocationExternal", "gpsLocation"):
+      if not (sm.valid[service] and sm.alive[service] and ui_state.received_since_started(service)):
+        continue
+      gps = sm[service]
+      bearing, speed, accuracy = gps.bearingDeg, gps.speed, gps.bearingAccuracyDeg
+      if not (gps.hasFix and np.isfinite(bearing) and np.isfinite(speed) and np.isfinite(accuracy)
+              and speed > 1.5 and 0 < accuracy <= 20):
+        continue
+      heading = int(round(bearing)) % 360
+      direction = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")[int((bearing % 360 + 22.5) // 45) % 8]
+      label = f"{direction} {heading:03d}°"
+      font = gui_app.font(FontWeight.BOLD)
+      width = rl.measure_text_ex(font, label, 32, 0).x
+      pos = rl.Vector2(rect.x + rect.width - width - 24, rect.y + 24)
+      rl.draw_text_ex(font, label, rl.Vector2(pos.x + 2, pos.y + 2), 32, 0, rl.BLACK)
+      rl.draw_text_ex(font, label, pos, 32, 0, rl.WHITE)
+      break
 
   def _render_offroad_text(self, rect: rl.Rectangle):
     rect = rl.Rectangle(rect.x + 8, rect.y + 8, rect.width - 16, rect.height - 16)
