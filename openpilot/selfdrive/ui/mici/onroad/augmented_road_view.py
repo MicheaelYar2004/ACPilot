@@ -1,3 +1,5 @@
+import time
+
 import numpy as np
 import raylib_nb as rl
 from openpilot.cereal import log
@@ -277,6 +279,7 @@ class AugmentedRoadView(CameraView):
     self._hud_renderer.render(self._content_rect)
     if alert_to_render is None and not show_navigation:
       self._render_acpilot_compass(self._content_rect)
+      self._render_acpilot_indicators(self._content_rect)
 
     self._confidence_ball.set_hidden(show_navigation or (alert_to_render is not None and not not_animating_out))
     self._confidence_ball.render(self._content_rect)
@@ -296,6 +299,41 @@ class AugmentedRoadView(CameraView):
 
     self._bookmark_icon.render(self.rect)
 
+  @staticmethod
+  def _acpilot_fresh(service: str, max_age: float) -> bool:
+    sm = ui_state.sm
+    try:
+      return (sm.valid[service] and sm.alive[service] and ui_state.received_since_started(service)
+              and 0 <= time.monotonic() - sm.recv_time[service] <= max_age)
+    except (AttributeError, KeyError, TypeError, ValueError):
+      return False
+
+  def _render_acpilot_indicators(self, rect: rl.Rectangle):
+    # Only positive indications from fresh, authoritative signals. Absence of
+    # an indication never means a lane is clear. Factory warnings stay active.
+    if not self._acpilot_fresh("carState", 0.5):
+      return
+    sm = ui_state.sm
+    cs = sm["carState"]
+    labels = []
+    if ui_state.acpilot_turn_signals:
+      if cs.leftBlinker:
+        labels.append(("L TURN", rl.Color(80, 230, 120, 255)))
+      if cs.rightBlinker:
+        labels.append(("R TURN", rl.Color(80, 230, 120, 255)))
+    if (ui_state.acpilot_blind_spot and sm.valid["carParams"]
+        and ui_state.received_since_started("carParams") and sm["carParams"].enableBsm):
+      if cs.leftBlindspot:
+        labels.append(("L BSM", rl.Color(255, 185, 45, 255)))
+      if cs.rightBlindspot:
+        labels.append(("R BSM", rl.Color(255, 185, 45, 255)))
+    font = gui_app.font(FontWeight.BOLD)
+    for i, (label, color) in enumerate(labels):
+      width = rl.measure_text_ex(font, label, 26, 0).x
+      pos = rl.Vector2(rect.x + rect.width - width - 24, rect.y + 68 + 32 * i)
+      rl.draw_text_ex(font, label, rl.Vector2(pos.x + 2, pos.y + 2), 26, 0, rl.BLACK)
+      rl.draw_text_ex(font, label, pos, 26, 0, color)
+
   def _render_acpilot_compass(self, rect: rl.Rectangle):
     # GPS course is advisory only. Do not claim a heading from stale,
     # stationary, inaccurate, or unavailable sensor data.
@@ -303,15 +341,17 @@ class AugmentedRoadView(CameraView):
       return
     sm = ui_state.sm
     for service in ("gpsLocationExternal", "gpsLocation"):
-      if not (sm.valid[service] and sm.alive[service] and ui_state.received_since_started(service)):
+      if not self._acpilot_fresh(service, 2.0):
         continue
       gps = sm[service]
       bearing, speed, accuracy = gps.bearingDeg, gps.speed, gps.bearingAccuracyDeg
       if not (gps.hasFix and np.isfinite(bearing) and np.isfinite(speed) and np.isfinite(accuracy)
-              and speed > 1.5 and 0 < accuracy <= 20):
+              and 0 <= bearing < 360 and speed >= 2.0 and 0 < accuracy <= 20):
         continue
       heading = int(round(bearing)) % 360
-      direction = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")[int((bearing % 360 + 22.5) // 45) % 8]
+      directions = ("N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
+                    "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW")
+      direction = directions[int((bearing + 11.25) // 22.5) % 16]
       label = f"{direction} {heading:03d}°"
       font = gui_app.font(FontWeight.BOLD)
       width = rl.measure_text_ex(font, label, 32, 0).x
