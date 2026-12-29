@@ -164,6 +164,41 @@ def replay(path):
       yield message.logMonoTime, name, getattr(message, name) if message.valid else None
 
 
+def parse_logged_summary(record):
+  """Extract only schema-validated ACpilot counts from a stock logMessage."""
+  if not isinstance(record, str) or len(record) > 65536:
+    return None
+  try:
+    event = json.loads(record).get("msg")
+    if not isinstance(event, dict) or event.get("event") != "acpilot_observer_summary":
+      return None
+    if type(event.get("schema")) is not int or event["schema"] != 1 or event.get("phase") not in ("periodic", "end"):
+      return None
+    counts = event.get("counts")
+    fields = ("samples", "missing", "radar", "vision", "no_lead")
+    if not isinstance(counts, dict) or set(counts) != set(fields):
+      return None
+    if any(type(counts[k]) is not int or not 0 <= counts[k] <= 100_000_000 for k in fields):
+      return None
+    if counts["samples"] != sum(counts[k] for k in fields[1:]) or counts["samples"] == 0:
+      return None
+    return {"schema": 1, "phase": event["phase"], "counts": {k: counts[k] for k in fields}}
+  except (AttributeError, TypeError, ValueError, RecursionError):
+    return None
+
+
+def logged_summaries(path):
+  from openpilot.tools.lib.logreader import LogReader
+  path = path.resolve(strict=True)
+  if not path.is_file():
+    raise ValueError("A local route log file is required")
+  for message in LogReader(str(path), sort_by_time=True, only_union_types=True):
+    if message.which() == "logMessage" and message.valid:
+      summary = parse_logged_summary(message.logMessage)
+      if summary is not None:
+        yield summary
+
+
 class ObserverTests(unittest.TestCase):
   @staticmethod
   def frames(*, stop=False, lead=False, stale=False, gap=False, invalid=False):
@@ -226,17 +261,34 @@ class ObserverTests(unittest.TestCase):
                                "sustained_frames": {"closing_gap": 1}})
 
 
+  def test_logged_summary_parser_privacy_and_validation(self):
+    event = {"event": "acpilot_observer_summary", "schema": 1, "phase": "periodic",
+             "counts": {"samples": 4, "missing": 1, "radar": 1, "vision": 1, "no_lead": 1},
+             "vin": "private"}
+    record = json.dumps({"msg": event, "ctx": {"dongle_id": "private"}})
+    self.assertEqual(parse_logged_summary(record), {"schema": 1, "phase": "periodic", "counts": event["counts"]})
+    for bad in ("bad json", "[]", "null", json.dumps({"msg": "ordinary log"}), json.dumps({"msg": {**event, "phase": "unknown"}}),
+                json.dumps({"msg": {**event, "schema": True}}), json.dumps({"msg": {**event, "counts": {**event["counts"], "samples": 5}}}),
+                json.dumps({"msg": {**event, "counts": {**event["counts"], "radar": True}}}),
+                json.dumps({"msg": {**event, "counts": {**event["counts"], "vin": "private"}}})):
+      self.assertIsNone(parse_logged_summary(bad))
+
+
 def main():
   parser = argparse.ArgumentParser(description=__doc__)
   group = parser.add_mutually_exclusive_group(required=True)
   group.add_argument("--self-test", action="store_true")
   group.add_argument("--replay", type=Path, help="Local rlog or qlog file; no remote routes")
+  group.add_argument("--logged-summary", type=Path, help="Extract ACpilot aggregate events from a local rlog")
   parser.add_argument("--summary", action="store_true", help="Privacy-minimized aggregate counts instead of frame rows")
   args = parser.parse_args()
   if args.summary and not args.replay:
     parser.error("--summary requires --replay")
   if args.self_test:
     unittest.main(argv=[__file__], verbosity=2)
+  elif args.logged_summary:
+    for summary in logged_summaries(args.logged_summary):
+      print(json.dumps(summary, allow_nan=False))
   elif args.summary:
     print(json.dumps(summarize(observe(replay(args.replay))), allow_nan=False))
   else:
