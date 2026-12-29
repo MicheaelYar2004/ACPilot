@@ -2,7 +2,8 @@ import time
 
 from openpilot.common.params import Params
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.selfdrive.ui.mici.layouts.settings.acpilot_diagnostics import PAGES, snapshot
+from openpilot.selfdrive.ui.mici.layouts.settings.acpilot_diagnostics import PAGES, snapshot, parked_evidence
+from openpilot.selfdrive.ui.mici.layouts.settings.acpilot_channel import Channel, channel_for, full_sha, preview
 from openpilot.system.ui.widgets.scroller import NavScroller
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigParamControl
 from openpilot.selfdrive.ui.mici.layouts.settings.driving import DrivingLayoutMici
@@ -64,6 +65,43 @@ class DiagnosticsLayout(NavScroller):
         card.set_value(value)
 
 
+class ChannelSelectionLayout(NavScroller):
+  """Preview fixed channels from running revision and current park evidence."""
+  def __init__(self):
+    super().__init__()
+    self._target = None
+    self._current = _pending("current channel", "Unknown")
+    self._plan = _pending("switch preview", "Select Stable or Beta")
+    stable = BigButton("preview Stable", "master")
+    beta = BigButton("preview Beta", "beta")
+    cancel = BigButton("clear preview", "")
+    stable.set_click_callback(lambda: self._select(Channel.STABLE))
+    beta.set_click_callback(lambda: self._select(Channel.BETA))
+    cancel.set_click_callback(lambda: self._select(None))
+    self._scroller.add_widgets([self._current, stable, beta, self._plan, cancel,
+                               _entry("parked evidence", DiagnosticsLayout("channel"))])
+
+  def _select(self, target):
+    self._target = target
+    self._refresh()
+
+  def _refresh(self):
+    branch = ui_state.params.get("GitBranch")
+    commit = ui_state.params.get("GitCommit")
+    active = channel_for(branch)
+    label = active.label if active is not None else "Unknown"
+    self._current.set_value(f"{label} ({commit[:7]})" if full_sha(commit) else label)
+    if self._target is None:
+      self._plan.set_value("Select Stable or Beta")
+    else:
+      parked = parked_evidence(ui_state.sm, time.monotonic()) == "Park evidence observed; still locked"
+      self._plan.set_value(f"{self._target.label}: {preview(branch, commit, self._target, parked)}")
+
+  def _update_state(self):
+    super()._update_state()
+    self._refresh()
+
+
 class SettingsLayout(NavScroller):
   def __init__(self):
     super().__init__()
@@ -92,10 +130,10 @@ class SettingsLayout(NavScroller):
     # No update-channel writes or reboot callbacks until both device channels
     # and recovery are validated. Existing upstream updater is unchanged.
     system_panel = _section(
-      _entry("stable / beta status", DiagnosticsLayout("channel")),
+      _entry("stable / beta", ChannelSelectionLayout()),
       _entry("device", self._device_panel, gui_app.texture("icons_mici/settings/device_icon.png", 72, 58)),
       _entry("network", NetworkLayoutMici(), gui_app.texture("icons_mici/settings/network/wifi_strength_full.png", 76, 56)),
-      _entry("ACpilot software", SoftwareLayoutMici(), gui_app.texture("icons_mici/settings/software.png", 64, 75)),
+      _entry("ACpilot software", SoftwareLayoutMici(allow_branch_selection=False), gui_app.texture("icons_mici/settings/software.png", 64, 75)),
       _entry("firehose", FirehoseLayout(), gui_app.texture("icons_mici/settings/firehose.png", 52, 62)),
     )
     # Keep the top-level pairing-scroll anchor and original pairing workflow.
