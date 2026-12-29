@@ -26,6 +26,8 @@ jobs:
             "openpilot/common/params_keys.h",
             "openpilot/selfdrive/ui/ui_state.py",
             "openpilot/selfdrive/ui/mici/layouts/settings/settings.py",
+            "openpilot/selfdrive/ui/mici/layouts/settings/acpilot_channel.py",
+            "openpilot/selfdrive/ui/mici/layouts/settings/software.py",
             "openpilot/selfdrive/ui/mici/layouts/settings/acpilot_diagnostics.py",
             "openpilot/selfdrive/ui/mici/onroad/augmented_road_view.py",
             "openpilot/selfdrive/ui/mici/onroad/hud_renderer.py",
@@ -46,7 +48,7 @@ jobs:
       - name: Run isolated unit tests
         run: python3 tools/acpilot_migration.py
       - name: Compile native settings entry point
-        run: python3 -m py_compile openpilot/selfdrive/ui/mici/layouts/settings/settings.py
+        run: python3 -m py_compile openpilot/selfdrive/ui/mici/layouts/settings/{settings,acpilot_channel,software}.py
       - name: Run actual appearance renderer regression tests
         run: python3 tools/acpilot_appearance_test.py
       - name: Compile changed UI sources
