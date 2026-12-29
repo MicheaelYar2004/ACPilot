@@ -104,12 +104,59 @@ class DiagnosticsTests(unittest.TestCase):
 
   def test_native_pages_only_reference_snapshot_keys(self):
     row = self.snap()
-    self.assertEqual(set(d.PAGES), {"system", "vehicle", "steering", "acc", "ai", "logs", "coasting"})
+    self.assertEqual(set(d.PAGES), {"system", "vehicle", "steering", "acc", "ai", "logs", "coasting", "channel"})
     for page, cards in d.PAGES.items():
       for _, key in cards:
         self.assertIn(key, row, (page, key))
     self.assertEqual(row["coast_mode"], "Offline replay only")
     self.assertEqual(row["ai_mode"], "Read-only / no AI control")
+
+  def parked(self):
+    self.car.vEgo = 0
+    self.car.gearShifter = "park"
+    self.car.cruiseState.enabled = False
+    self.panda.ignitionLine = False
+    self.panda.controlsAllowed = False
+    self.sm["deviceState"].started = False
+    self.sm["selfdriveState"] = NS(enabled=False, active=False, state="disabled")
+    for record, value in ((self.sm.recv_frame, 1), (self.sm.recv_time, 99.9), (self.sm.alive, True), (self.sm.valid, True)):
+      record["selfdriveState"] = value
+
+  def test_park_evidence_never_unlocks_channel(self):
+    self.parked()
+    result = self.snap()
+    self.assertEqual(result["park_evidence"], "Park evidence observed; still locked")
+    self.assertEqual(result["channel_gate"], "Locked: bench and recovery pending")
+
+  def test_each_parked_gate_fails_closed(self):
+    for target, key, bad in ((self.car, "vEgo", 1), (self.car, "vEgo", float("nan")),
+                             (self.car, "gearShifter", "neutral"), (self.car.cruiseState, "enabled", True),
+                             (self.panda, "ignitionLine", True), (self.panda, "ignitionCan", True),
+                             (self.panda, "controlsAllowed", True), (self.panda, "heartbeatLost", True),
+                             (self.panda, "pandaType", "unknown"), (self.sm["deviceState"], "started", True)):
+      self.parked()
+      old = getattr(target, key)
+      setattr(target, key, bad)
+      self.assertTrue(self.snap()["park_evidence"].startswith("Locked:"), key)
+      setattr(target, key, old)
+    for key, bad in (("enabled", True), ("active", True), ("state", "overriding")):
+      self.parked()
+      setattr(self.sm["selfdriveState"], key, bad)
+      self.assertTrue(self.snap()["park_evidence"].startswith("Locked:"), key)
+
+  def test_parked_telemetry_drop_or_staleness_locks(self):
+    for topic in ("carState", "pandaStates", "deviceState", "selfdriveState"):
+      self.parked()
+      old = self.sm.recv_time[topic]
+      self.sm.recv_time[topic] = 95
+      self.assertEqual(self.snap()["park_evidence"], "Locked: missing/stale evidence")
+      self.sm.recv_time[topic] = old
+      self.sm.valid[topic] = False
+      self.assertEqual(self.snap()["park_evidence"], "Locked: missing/stale evidence")
+      self.sm.valid[topic] = True
+    self.parked()
+    self.sm["pandaStates"] = []
+    self.assertTrue(self.snap()["park_evidence"].startswith("Locked:"))
 
   def test_ui_uses_all_pages_without_writes(self):
     tree = ast.parse((SETTINGS / "settings.py").read_text())
