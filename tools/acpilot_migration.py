@@ -166,5 +166,94 @@ class MigrationTests(unittest.TestCase):
     self.assertEqual(SYSTEM_TESTING, ("System Health", "Built-in Sound Test"))
 
 
+# Exercise the actual native module without importing the device runtime.
+import ast
+import importlib.util
+from pathlib import Path
+import sys
+
+CHANNEL_PATH = Path(__file__).resolve().parents[1] / "openpilot/selfdrive/ui/mici/layouts/settings/acpilot_channel.py"
+spec = importlib.util.spec_from_file_location("acpilot_channel", CHANNEL_PATH)
+channel = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = channel
+spec.loader.exec_module(channel)
+
+
+class ChannelTransactionTests(unittest.TestCase):
+  def setUp(self):
+    self.stable = channel.Release(channel.Channel.STABLE, "1" * 40, "a" * 64, True, True, True, True, True)
+    self.beta = channel.Release(channel.Channel.BETA, "2" * 40, "b" * 64, True, True, True, True, True)
+    self.registry = {r.channel: r for r in (self.stable, self.beta)}
+
+  def prepare(self, parked=True, confirmed=True):
+    return channel.prepare("master", self.stable.commit, channel.Channel.BETA, parked, confirmed, self.registry)
+
+  def test_real_registry_empty_and_read_only(self):
+    self.assertEqual(dict(channel.APPROVED_RELEASES), {})
+    self.assertIsNone(channel.prepare("master", self.stable.commit, channel.Channel.BETA, True, True))
+    self.assertEqual(channel.preview("master", self.stable.commit, channel.Channel.BETA, True), "Locked: release validation pending")
+    with self.assertRaises(TypeError):
+      channel.APPROVED_RELEASES[channel.Channel.BETA] = self.beta
+
+  def test_park_and_confirmation_are_strict(self):
+    for bad in (False, None, 1, "true"):
+      self.assertIsNone(self.prepare(parked=bad))
+      self.assertIsNone(self.prepare(confirmed=bad))
+    self.assertIsNone(channel.prepare("dev", self.stable.commit, channel.Channel.BETA, True, True, self.registry))
+    self.assertIsNone(channel.prepare("master", "1" * 7, channel.Channel.BETA, True, True, self.registry))
+    self.assertIsNone(channel.prepare("master", "3" * 40, channel.Channel.BETA, True, True, self.registry))
+    self.assertIsNone(channel.prepare("master", self.stable.commit, channel.Channel.STABLE, True, True, self.registry))
+
+  def test_all_release_approvals_required_on_both_channels(self):
+    for release in (self.stable, self.beta):
+      for name in vars(release):
+        if name.endswith("verified"):
+          registry = self.registry | {release.channel: replace(release, **{name: False})}
+          self.assertIsNone(channel.prepare("master", self.stable.commit, channel.Channel.BETA, True, True, registry), name)
+    registry = self.registry | {channel.Channel.BETA: replace(self.beta, artifact_sha256="bad")}
+    self.assertIsNone(channel.prepare("master", self.stable.commit, channel.Channel.BETA, True, True, registry))
+
+  def test_staging_requires_exact_branch_commit_artifact_and_park(self):
+    plan = self.prepare()
+    for values in (("master", self.beta.commit, self.beta.artifact_sha256, True, True),
+                   ("beta", "3" * 40, self.beta.artifact_sha256, True, True),
+                   ("beta", self.beta.commit[:7], self.beta.artifact_sha256, True, True),
+                   ("beta", self.beta.commit, "c" * 64, True, True),
+                   ("beta", self.beta.commit, self.beta.artifact_sha256, False, True),
+                   ("beta", self.beta.commit, self.beta.artifact_sha256, True, False)):
+      rejected = channel.verify_staged(plan, *values)
+      self.assertEqual(rejected.phase, "cancelled")
+      self.assertIsNone(channel.verify_boot(rejected, "beta", self.beta.commit, True, True))
+
+  def test_boot_health_and_exact_recovery(self):
+    staged = channel.verify_staged(self.prepare(), "beta", self.beta.commit, self.beta.artifact_sha256, True, True)
+    self.assertEqual(staged.phase, "staged")
+    successful = channel.verify_boot(staged, "beta", self.beta.commit, True, True)
+    self.assertEqual(successful.phase, "complete")
+    for branch, commit, health, recovery in (("beta", self.beta.commit, False, True),
+                                             ("beta", self.beta.commit, True, False),
+                                             ("beta", "3" * 40, True, True)):
+      failed = channel.verify_boot(staged, branch, commit, health, recovery)
+      self.assertEqual(failed.phase, "recovery_required")
+      self.assertEqual(channel.verify_recovery(failed, "master", "3" * 40, True), failed)
+      self.assertEqual(channel.verify_recovery(failed, "master", self.stable.commit, False), failed)
+      self.assertEqual(channel.verify_recovery(failed, "master", self.stable.commit, True).phase, "rolled_back")
+
+  def test_reverse_switch_rehearsal(self):
+    plan = channel.prepare("beta", self.beta.commit, channel.Channel.STABLE, True, True, self.registry)
+    self.assertEqual(plan.source, self.beta)
+    self.assertEqual(plan.target, self.stable)
+    staged = channel.verify_staged(plan, "master", self.stable.commit, self.stable.artifact_sha256, True, True)
+    self.assertEqual(channel.verify_boot(staged, "master", self.stable.commit, True, True).phase, "complete")
+
+  def test_native_selector_has_no_updater_writes(self):
+    settings = CHANNEL_PATH.parent / "settings.py"
+    tree = ast.parse(settings.read_text())
+    selector = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "ChannelSelectionLayout")
+    forbidden = {"put", "put_bool", "check_for_update", "_signal_updater", "reboot", "publish", "send"}
+    self.assertFalse({n.attr for n in ast.walk(selector) if isinstance(n, ast.Attribute)} & forbidden)
+    self.assertIn("SoftwareLayoutMici(allow_branch_selection=False)", settings.read_text())
+
+
 if __name__ == "__main__":
   unittest.main(verbosity=2)
