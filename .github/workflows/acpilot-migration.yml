@@ -5,6 +5,7 @@ on:
     paths:
       - tools/acpilot_migration.py
       - .github/workflows/acpilot-migration.yml
+      - openpilot/selfdrive/ui/mici/layouts/settings/settings.py
 permissions:
   contents: read
 jobs:
@@ -19,3 +20,5 @@ jobs:
           lfs: false
       - name: Run isolated unit tests
         run: python3 tools/acpilot_migration.py
+      - name: Compile native settings entry point
+        run: python3 -m py_compile openpilot/selfdrive/ui/mici/layouts/settings/settings.py
