@@ -12,7 +12,27 @@ from openpilot.system.ui.lib.application import gui_app, FontWeight
 
 class SettingsBigButton(BigButton):
   def _get_label_font_size(self):
-    return 64
+    return 64 if len(self.text) <= 7 else 48
+
+
+def _section(*widgets):
+  panel = NavScroller()
+  panel._scroller.add_widgets(list(widgets))
+  return panel
+
+
+def _entry(text, panel, icon=None, *, top_level=False):
+  button_type = SettingsBigButton if top_level else BigButton
+  button = button_type(text, "", icon)
+  button.set_click_callback(lambda: gui_app.push_widget(panel))
+  return button
+
+
+def _pending(text, status="not available yet"):
+  # Beta source scaffold: no feature or safety-control changes are performed.
+  button = BigButton(text, status)
+  button.set_enabled(False)
+  return button
 
 
 class SettingsLayout(NavScroller):
@@ -20,37 +40,58 @@ class SettingsLayout(NavScroller):
     super().__init__()
     self._params = Params()
 
-    driving_panel = DrivingLayoutMici()
-    driving_btn = SettingsBigButton("driving", "", gui_app.texture("icons_mici/wheel.png", 64, 64))
-    driving_btn.set_click_callback(lambda: gui_app.push_widget(driving_panel))
-
-    network_panel = NetworkLayoutMici()
-    network_btn = SettingsBigButton("network", "", gui_app.texture("icons_mici/settings/network/wifi_strength_full.png", 76, 56))
-    network_btn.set_click_callback(lambda: gui_app.push_widget(network_panel))
+    # Preserve upstream driving controls and driver monitoring without changes.
+    driving_panel = _section(
+      _entry("driving controls", DrivingLayoutMici()),
+      _pending("green light alert"),
+      _pending("lead departure alert"),
+      _pending("factory ACC status", "read-only pending"),
+    )
+    driving_btn = _entry("driving", driving_panel, gui_app.texture("icons_mici/wheel.png", 64, 64), top_level=True)
 
     self._device_panel = DeviceLayoutMici()
-    self._device_button = SettingsBigButton("device", "", gui_app.texture("icons_mici/settings/device_icon.png", 72, 58))
-    self._device_button.set_click_callback(lambda: gui_app.push_widget(self._device_panel))
+    appearance_panel = _section(
+      _pending("compass"),
+      _pending("rainbow path"),
+      _pending("turn signals"),
+      _pending("blind spot indicators"),
+      _pending("torque bar"),
+      _entry("units", self._device_panel),
+    )
+    appearance_btn = _entry("appearance", appearance_panel, top_level=True)
 
-    software_panel = SoftwareLayoutMici()
-    software_btn = SettingsBigButton("software", "", gui_app.texture("icons_mici/settings/software.png", 64, 75))
-    software_btn.set_click_callback(lambda: gui_app.push_widget(software_panel))
+    # No update-channel writes or reboot callbacks until both device channels
+    # and recovery are validated. Existing upstream updater is unchanged.
+    system_panel = _section(
+      _pending("stable / beta", "validation required"),
+      _entry("device", self._device_panel, gui_app.texture("icons_mici/settings/device_icon.png", 72, 58)),
+      _entry("network", NetworkLayoutMici(), gui_app.texture("icons_mici/settings/network/wifi_strength_full.png", 76, 56)),
+      _entry("software", SoftwareLayoutMici(), gui_app.texture("icons_mici/settings/software.png", 64, 75)),
+      _entry("firehose", FirehoseLayout(), gui_app.texture("icons_mici/settings/firehose.png", 52, 62)),
+    )
+    # Keep the top-level pairing-scroll anchor and original pairing workflow.
+    self._device_button = _entry("system", system_panel, gui_app.texture("icons_mici/settings/device_icon.png", 72, 58), top_level=True)
 
-    developer_panel = DeveloperLayoutMici()
-    developer_btn = SettingsBigButton("developer", "", gui_app.texture("icons_mici/settings/developer_icon.png", 64, 60))
-    developer_btn.set_click_callback(lambda: gui_app.push_widget(developer_panel))
-
-    firehose_panel = FirehoseLayout()
-    firehose_btn = SettingsBigButton("firehose", "", gui_app.texture("icons_mici/settings/firehose.png", 52, 62))
-    firehose_btn.set_click_callback(lambda: gui_app.push_widget(firehose_panel))
+    testing_panel = _section(
+      _pending("system health", "diagnostics pending"),
+      _pending("built-in sound test", "audio port pending"),
+    )
+    diagnostics_panel = _section(
+      _entry("system testing", testing_panel),
+      _pending("vehicle sensors", "read-only pending"),
+      _pending("steering diagnostics", "read-only pending"),
+      _pending("dynamic coasting", "observation pending"),
+      _pending("AI diagnostics", "offline only"),
+      _pending("diagnostic logs"),
+      _entry("advanced diagnostics", DeveloperLayoutMici(), gui_app.texture("icons_mici/settings/developer_icon.png", 64, 60)),
+    )
+    diagnostics_btn = _entry("diagnostics", diagnostics_panel, top_level=True)
 
     self._scroller.add_widgets([
       driving_btn,
-      network_btn,
+      appearance_btn,
       self._device_button,
-      software_btn,
-      firehose_btn,
-      developer_btn,
+      diagnostics_btn,
     ])
 
     self._font_medium = gui_app.font(FontWeight.MEDIUM)
