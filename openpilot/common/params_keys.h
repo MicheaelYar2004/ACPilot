@@ -8,6 +8,14 @@
 inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"AccessToken", {CLEAR_ON_MANAGER_START | DONT_LOG, STRING}},
     {"AdbEnabled", {PERSISTENT, BOOL}},
+    // ACpilot display preferences only; do not affect the driving controller.
+    {"Compass", {PERSISTENT, BOOL, "1"}},
+    {"RainbowMode", {PERSISTENT, BOOL, "1"}},
+    {"TorqueBar", {PERSISTENT, BOOL, "1"}},
+    {"ShowTurnSignals", {PERSISTENT, BOOL, "1"}},
+    {"BlindSpot", {PERSISTENT, BOOL, "1"}},
+    {"GreenLightAlert", {PERSISTENT, BOOL, "1"}},
+    {"LeadDepartAlert", {PERSISTENT, BOOL, "1"}},
     {"AlwaysOnDM", {PERSISTENT, BOOL}},
     {"AlwaysOnDMLock", {PERSISTENT, BOOL}},
     {"ApiCache_FirehoseStats", {PERSISTENT, JSON}},
