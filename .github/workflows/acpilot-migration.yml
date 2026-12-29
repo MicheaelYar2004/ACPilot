@@ -2,30 +2,47 @@ name: ACpilot offline migration tests
 on:
   push:
     branches: [beta]
-    paths:
-      - tools/acpilot_migration.py
-      - tools/acpilot_appearance_test.py
-      - tools/acpilot_diagnostics_test.py
-      - openpilot/selfdrive/ui/mici/layouts/settings/acpilot_diagnostics.py
-      - tools/acpilot_observer.py
-      - tools/acpilot_sound_audit.py
-      - openpilot/common/params_keys.h
-      - openpilot/selfdrive/ui/ui_state.py
-      - openpilot/selfdrive/ui/mici/onroad/**
-      - .github/workflows/acpilot-migration.yml
-      - openpilot/selfdrive/ui/mici/layouts/settings/settings.py
 permissions:
   contents: read
 jobs:
   offline-contract:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
           submodules: false
           lfs: false
+          fetch-depth: 128
+      - name: Verify upstream vehicle safety source boundary
+        run: |
+          python3 - <<'PY'
+          import subprocess
+          base = "8773a6b3f7a92479638e2e97829a10d067f61e27"
+          subprocess.run(["git", "merge-base", "--is-ancestor", base, "HEAD"], check=True)
+          allowed = {
+            ".github/workflows/acpilot-migration.yml",
+            "openpilot/common/params_keys.h",
+            "openpilot/selfdrive/ui/ui_state.py",
+            "openpilot/selfdrive/ui/mici/layouts/settings/settings.py",
+            "openpilot/selfdrive/ui/mici/layouts/settings/acpilot_diagnostics.py",
+            "openpilot/selfdrive/ui/mici/onroad/augmented_road_view.py",
+            "openpilot/selfdrive/ui/mici/onroad/hud_renderer.py",
+            "openpilot/selfdrive/ui/mici/onroad/model_renderer.py",
+            "tools/acpilot_appearance_test.py",
+            "tools/acpilot_diagnostics_test.py",
+            "tools/acpilot_migration.py",
+            "tools/acpilot_observer.py",
+            "tools/acpilot_sound_audit.py",
+          }
+          changed = set(subprocess.check_output(["git", "diff", "--name-only", "--no-renames", "-z", base, "HEAD"]).decode().strip("\0").split("\0"))
+          unexpected = changed - allowed
+          if unexpected:
+            raise SystemExit("Unreviewed paths since pinned upstream: " + ", ".join(sorted(unexpected)))
+          subprocess.run(["git", "diff", "--check", base, "HEAD"], check=True)
+          print(f"Verified pinned upstream ancestry and {len(changed)} reviewed paths; no vehicle-control, DM, safety firmware or submodule changes")
+          PY
       - name: Run isolated unit tests
         run: python3 tools/acpilot_migration.py
       - name: Compile native settings entry point
