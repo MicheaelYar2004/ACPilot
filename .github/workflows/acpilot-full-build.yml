@@ -1,0 +1,61 @@
+name: ACpilot Beta full software build
+
+on:
+  push:
+    branches: [beta]
+    paths:
+      - '.github/workflows/acpilot-full-build.yml'
+      - 'openpilot/**'
+      - 'SConstruct'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.gitmodules'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: acpilot-full-build-beta
+  cancel-in-progress: true
+
+env:
+  CI: 1
+  RAYLIB_BACKEND: headless
+  PYTHONPATH: ${{ github.workspace }}
+  GIT_CONFIG_COUNT: 1
+  GIT_CONFIG_KEY_0: lfs.fetchexclude
+  GIT_CONFIG_VALUE_0: openpilot/selfdrive/modeld/models/big_driving_tinygrad.pkl
+
+jobs:
+  linux-build:
+    if: github.ref == 'refs/heads/beta'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Confirm this is a Beta-only hosted software bench
+        run: |
+          test ! -e /AGNOS
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf 'Testing pinned Beta commit %s\n' "$GITHUB_SHA"
+      - name: Install upstream dependencies and exact submodules
+        timeout-minutes: 20
+        run: ./tools/op.sh setup
+      - name: Compile openpilot using upstream build entry point
+        timeout-minutes: 30
+        run: ./tools/op.sh build -j4
+      - name: Run actual native UI module imports
+        run: |
+          .venv/bin/python -c 'from openpilot.selfdrive.ui.mici.layouts.settings.settings import SettingsLayout; from openpilot.selfdrive.ui.mici.layouts.settings.acpilot_channel import APPROVED_RELEASES; assert not APPROVED_RELEASES; print("Native imports passed; device release registry remains empty")'
+      - name: Run upstream headless test suite
+        timeout-minutes: 20
+        run: ./tools/op.sh test
+      - name: Confirm result is software-only
+        if: always()
+        run: |
+          echo 'Hosted Linux build; no AGNOS device, vehicle harness, installer publish or safety certification.' >> "$GITHUB_STEP_SUMMARY"
