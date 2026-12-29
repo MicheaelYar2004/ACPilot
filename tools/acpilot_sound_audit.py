@@ -82,12 +82,113 @@ def verify(source):
   return verified, metadata
 
 
+class BenchVector(list):
+  """Minimal numeric stand-in for soundd's numpy buffer operations."""
+  @property
+  def shape(self):
+    return (len(self),)
+
+  def astype(self, _dtype):
+    return BenchVector(float(v) for v in self)
+
+  def __truediv__(self, factor):
+    return BenchVector(v / factor for v in self)
+
+  def __mul__(self, factor):
+    return BenchVector(v * factor for v in self)
+
+
+def software_bench(source, verified):
+  """Exercise upstream soundd load/transition/buffer methods in isolation.
+
+  Use exact three direct-name ACpilot candidates and distinguishable synthetic
+  samples for all other alerts. No audio device, imports of vehicle modules,
+  file replacements in the checkout, or production sound mapping changes.
+  """
+  import ast
+  import tempfile
+  from types import SimpleNamespace as NS
+
+  tree = ast.parse(source.read_text())
+  selected = []
+  fields = {"SAMPLE_RATE", "MAX_VOLUME", "MIN_VOLUME", "CRITICAL_MAX", "DM_CRITICAL_MAX", "sound_list", "critical_max_sounds"}
+  methods = {"load_sounds", "get_sound_data", "update_alert"}
+  for node in tree.body:
+    target = node.target if isinstance(node, ast.AnnAssign) else node.targets[0] if isinstance(node, ast.Assign) and len(node.targets) == 1 else None
+    if isinstance(target, ast.Name) and target.id in fields:
+      selected.append(node)
+    if isinstance(node, ast.ClassDef) and node.name == "Soundd":
+      node.body = [m for m in node.body if isinstance(m, ast.FunctionDef) and m.name in methods]
+      assert {m.name for m in node.body} == methods
+      selected.append(node)
+  assert len(selected) == len(fields) + 1
+  alert = NS(none=0, engage=1, disengage=2, refuse=3, warningSoft=4, warningImmediateSystem=5,
+             prompt=6, promptRepeat=7, promptDistracted=8, preAlert=9, complete=10, warningImmediateUser=11)
+  np = NS(ndarray=BenchVector, int16=int, float32=float,
+          frombuffer=lambda data, dtype: BenchVector(v for (v,) in struct.iter_unpack("<h", data)),
+          zeros=lambda n, dtype: BenchVector([0.0] * n))
+  ns = {"AudibleAlert": alert, "np": np, "wave": wave, "time": NS(monotonic=lambda: 100.0)}
+  exec(compile(ast.fix_missing_locations(ast.Module(body=selected, type_ignores=[])), str(source), "exec"), ns)
+  sound_list = ns["sound_list"]
+  assert ns["SAMPLE_RATE"] == 48000
+  assert {sound_list[getattr(alert, name)][0] for name in ("engage", "disengage", "refuse")} == DIRECT_REVIEW
+  checks = 0
+  with tempfile.TemporaryDirectory(prefix="acpilot-sound-bench-") as tmp:
+    asset_dir = Path(tmp) / "openpilot/selfdrive/assets/sounds"
+    asset_dir.mkdir(parents=True)
+    for i, name in enumerate(sorted({entry[0] for entry in sound_list.values()})):
+      path = asset_dir / name
+      if name in DIRECT_REVIEW:
+        path.write_bytes(verified[name])
+      else:
+        with wave.open(str(path), "wb") as w:
+          w.setnchannels(1)
+          w.setsampwidth(2)
+          w.setframerate(48000)
+          w.writeframes(struct.pack("<hhhh", 1000 + i, -1000 - i, 1000 + i, -1000 - i))
+    ns["BASEDIR"] = tmp
+    player = ns["Soundd"]()
+    player.load_sounds()
+    assert len(player.loaded_sounds) == len(sound_list)
+    checks += 1
+    for name in ("engage", "disengage", "refuse"):
+      key = getattr(alert, name)
+      player.current_alert = player.current_sound = alert.none
+      player.current_sound_frame = 0
+      player.current_volume = 1.0
+      player.pending_stop = False
+      player.update_alert(key)
+      frames = len(player.loaded_sounds[key])
+      data = player.get_sound_data(frames + 16)
+      assert frames > 0 and data[:frames] == player.loaded_sounds[key] and any(data[:frames])
+      assert data[frames:] == [0.0] * 16
+      checks += 1
+      for critical in (alert.warningImmediateSystem, alert.warningImmediateUser, alert.warningSoft):
+        player.current_alert = player.current_sound = alert.none
+        player.current_sound_frame = 0
+        player.update_alert(key)
+        player.get_sound_data(8)
+        player.update_alert(critical)
+        assert player.current_alert == critical and player.current_sound_frame == 0
+        # BenchVector multiplication means gain; repeat the sample sequence explicitly.
+        expected = list(player.loaded_sounds[critical]) * 3
+        assert player.get_sound_data(len(expected)) == expected
+        assert player.ramp_start_time == 100.0
+        checks += 1
+    assert ns["critical_max_sounds"] == {alert.warningSoft: ns["CRITICAL_MAX"],
+      alert.warningImmediateSystem: ns["CRITICAL_MAX"], alert.warningImmediateUser: ns["DM_CRITICAL_MAX"]}
+    assert all(sound_list[k][1] is None for k in ns["critical_max_sounds"])
+    checks += 1
+  print(f"Software sound bench: {checks} checks passed; 3 exact candidate tones; other samples synthetic; no physical playback")
+
+
 def main():
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("--source", type=Path, required=True)
   parser.add_argument("--output", type=Path, required=True, help="New offline preview directory, not an installed sound folder")
   args = parser.parse_args()
   verified, metadata = verify(args.source)
+  software_bench(Path(__file__).resolve().parents[1] / "openpilot/selfdrive/ui/soundd.py", verified)
   args.output.mkdir(parents=True, exist_ok=False)
   for name, data in verified.items():
     (args.output / name).write_bytes(data)
