@@ -245,7 +245,7 @@ class TargetBranchButton(BigButton):
 
 
 class SoftwareLayoutMici(NavScroller):
-  def __init__(self):
+  def __init__(self, *, allow_branch_selection=True):
     super().__init__()
 
     def uninstall_openpilot_callback():
@@ -262,6 +262,6 @@ class SoftwareLayoutMici(NavScroller):
       SoftwareInfoLayoutMici(),
       check_update_btn,
       InstallUpdateButton(),
-      TargetBranchButton(check_update_btn),
+      *([TargetBranchButton(check_update_btn)] if allow_branch_selection else []),
       uninstall_openpilot_btn,
     ])
