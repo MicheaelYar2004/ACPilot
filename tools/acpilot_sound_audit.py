@@ -8,6 +8,8 @@ import argparse
 import hashlib
 import io
 import json
+import math
+import struct
 from pathlib import Path
 import wave
 
@@ -30,6 +32,32 @@ ASSETS = {
 }
 
 
+# v1.0 soundd requires mono 16-bit PCM at 48 kHz. A matching format
+# does not establish audibility, alert semantics, timing, or safety approval.
+DIRECT_REVIEW = {"engage.wav", "disengage.wav", "refuse.wav"}
+ADVISORY_ONLY = {"green_light.wav", "lead_departure.wav"}
+
+
+def compatibility(name, wav, frames):
+  compatible = (wav.getnchannels() == 1 and wav.getsampwidth() == 2
+                and wav.getframerate() == 48000 and wav.getcomptype() == "NONE")
+  peak = rms = None
+  if wav.getsampwidth() == 2:
+    samples = [value / 32768 for (value,) in struct.iter_unpack("<h", frames)]
+    if samples:
+      peak = round(max(abs(v) for v in samples), 5)
+      rms = round(math.sqrt(sum(v * v for v in samples) / len(samples)), 5)
+  if name in DIRECT_REVIEW:
+    disposition = "direct-name candidate; bench validation required"
+  elif name in ADVISORY_ONLY:
+    disposition = "offline advisory only; no runtime event mapping"
+  else:
+    disposition = "retain upstream alert mapping; semantics and priority review required"
+  return {"v1_pcm_compatible": compatible, "sample_width_bytes": wav.getsampwidth(),
+          "peak_normalized": peak, "rms_normalized": rms, "disposition": disposition,
+          "runtime_approved": False}
+
+
 def verify(source):
   verified, metadata = {}, []
   for name, expected in ASSETS.items():
@@ -44,10 +72,12 @@ def verify(source):
       rate, count = wav.getframerate(), wav.getnframes()
       if rate <= 0 or count <= 0 or wav.getnchannels() not in (1, 2) or wav.getsampwidth() not in (1, 2, 3, 4):
         raise ValueError(f"Invalid WAV metadata: {name}")
-      if len(wav.readframes(count)) != count * wav.getnchannels() * wav.getsampwidth():
+      frames = wav.readframes(count)
+      if len(frames) != count * wav.getnchannels() * wav.getsampwidth():
         raise ValueError(f"Truncated WAV: {name}")
       metadata.append({"name": name, "git_blob": expected, "sha256": hashlib.sha256(data).hexdigest(),
-                       "sample_rate": rate, "channels": wav.getnchannels(), "seconds": round(count / rate, 3)})
+                       "sample_rate": rate, "channels": wav.getnchannels(), "seconds": round(count / rate, 3),
+                       **compatibility(name, wav, frames)})
     verified[name] = data
   return verified, metadata
 
@@ -64,6 +94,8 @@ def main():
   (args.output / "manifest.json").write_text(json.dumps({"source_commit": STABLE_COMMIT,
     "use": "offline preview only; not approved for deployment", "assets": metadata}, indent=2) + "\n")
   print(f"Verified {len(verified)} exact Stable WAV assets for offline preview")
+  for item in metadata:
+    print(f"{item['name']}: PCM compatible={item['v1_pcm_compatible']}; peak={item['peak_normalized']}; duration={item['seconds']}s; {item['disposition']}")
 
 
 if __name__ == "__main__":
