@@ -91,6 +91,9 @@ class UIState:
 
     # Core state variables
     self.is_metric: bool = self.params.get_bool("IsMetric")
+    self.acpilot_torque_bar: bool = self.params.get("TorqueBar", return_default=True) is True
+    self.acpilot_rainbow: bool = self.params.get("RainbowMode", return_default=True) is True
+    self.acpilot_compass: bool = self.params.get("Compass", return_default=True) is True
     self.initial_cruise_speed: int = self.params.get("InitialCruiseSpeedKph", return_default=True)
     self.is_release = self.params.get_bool("IsReleaseBranch")
     self.always_on_dm: bool = self.params.get_bool("AlwaysOnDM")
@@ -260,6 +263,10 @@ class UIState:
 
     self.recording_audio = self.params.get_bool("RecordAudio") and self.started
     self.is_metric = self.params.get_bool("IsMetric")
+    # Cached with the existing parameter refresh worker, never read per frame.
+    self.acpilot_torque_bar = self.params.get("TorqueBar", return_default=True) is True
+    self.acpilot_rainbow = self.params.get("RainbowMode", return_default=True) is True
+    self.acpilot_compass = self.params.get("Compass", return_default=True) is True
     self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
     self.always_on_dm = self.params.get_bool("AlwaysOnDM")
     self.personality_param = self.params.get("LongitudinalPersonality", return_default=True)
