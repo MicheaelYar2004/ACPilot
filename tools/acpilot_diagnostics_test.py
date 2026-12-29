@@ -158,6 +158,50 @@ class DiagnosticsTests(unittest.TestCase):
     self.sm["pandaStates"] = []
     self.assertTrue(self.snap()["park_evidence"].startswith("Locked:"))
 
+  def test_runtime_observer_start_rate_limit_and_end(self):
+    observer = d.RuntimeObservation()
+    self.assertEqual(observer.report()["observer_state"], "No session")
+    self.sm["modelV2"] = NS()
+    for record, val in ((self.sm.recv_frame, 1), (self.sm.recv_time, 99.9), (self.sm.alive, True), (self.sm.valid, True)):
+      record["modelV2"] = val
+    def tick(now, started=True, fresh=True, seen=True):
+      if fresh:
+        for topic in ("carState", "modelV2", "radarState"):
+          self.sm.recv_time[topic] = now - 0.1
+      observer.update(self.sm, started, now, lambda _: seen)
+    tick(100, seen=False)
+    tick(100.1)
+    self.assertEqual(observer.report()["observer_samples"], "1")
+    self.assertEqual(observer.report()["observer_missing"], "1")
+    tick(100.6)
+    self.assertEqual(observer.report()["observer_vision"], "1")
+    self.lead.radar = True
+    tick(101.2)
+    self.assertEqual(observer.report()["observer_radar"], "1")
+    self.lead.present = False
+    tick(101.8)
+    self.assertEqual(observer.report()["observer_no_lead"], "1")
+    tick(102.4, fresh=False)
+    self.assertEqual(observer.report()["observer_missing"], "2")
+    tick(103, started=False)
+    self.assertEqual(observer.report()["observer_state"], "Last session")
+    self.assertEqual(observer.report()["observer_samples"], "5")
+    self.assertEqual(d.snapshot(self.sm, 103, observer)["observer_samples"], "5")
+    tick(104, started=False)
+    self.assertEqual(observer.report()["observer_samples"], "5")
+    tick(105)
+    self.assertEqual(observer.report()["observer_state"], "Live session")
+    self.assertEqual(observer.report()["observer_samples"], "1")
+    self.assertEqual(observer.report()["observer_missing"], "0")
+
+  def test_runtime_observer_hook_is_read_only(self):
+    tree = ast.parse((ROOT / "openpilot/selfdrive/ui/ui_state.py").read_text())
+    hooks = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+             and n.func.attr == "update" and isinstance(n.func.value, ast.Attribute)
+             and n.func.value.attr == "acpilot_observer"]
+    self.assertEqual(len(hooks), 1)
+    self.assertEqual(len(hooks[0].args), 4)
+
   def test_ui_uses_all_pages_without_writes(self):
     tree = ast.parse((SETTINGS / "settings.py").read_text())
     layouts = {node.args[0].value for node in ast.walk(tree) if isinstance(node, ast.Call)
