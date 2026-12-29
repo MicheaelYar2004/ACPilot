@@ -94,6 +94,8 @@ class UIState:
     self.acpilot_torque_bar: bool = self.params.get("TorqueBar", return_default=True) is True
     self.acpilot_rainbow: bool = self.params.get("RainbowMode", return_default=True) is True
     self.acpilot_compass: bool = self.params.get("Compass", return_default=True) is True
+    self.acpilot_turn_signals: bool = self.params.get("ShowTurnSignals", return_default=True) is True
+    self.acpilot_blind_spot: bool = self.params.get("BlindSpot", return_default=True) is True
     self.initial_cruise_speed: int = self.params.get("InitialCruiseSpeedKph", return_default=True)
     self.is_release = self.params.get_bool("IsReleaseBranch")
     self.always_on_dm: bool = self.params.get_bool("AlwaysOnDM")
@@ -267,6 +269,8 @@ class UIState:
     self.acpilot_torque_bar = self.params.get("TorqueBar", return_default=True) is True
     self.acpilot_rainbow = self.params.get("RainbowMode", return_default=True) is True
     self.acpilot_compass = self.params.get("Compass", return_default=True) is True
+    self.acpilot_turn_signals = self.params.get("ShowTurnSignals", return_default=True) is True
+    self.acpilot_blind_spot = self.params.get("BlindSpot", return_default=True) is True
     self.initial_cruise_speed = self.params.get("InitialCruiseSpeedKph", return_default=True)
     self.always_on_dm = self.params.get_bool("AlwaysOnDM")
     self.personality_param = self.params.get("LongitudinalPersonality", return_default=True)
