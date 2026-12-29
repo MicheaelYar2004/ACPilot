@@ -128,7 +128,8 @@ class HudRenderer(Widget):
     self._show_wheel_critical = critical
 
   def set_torque_bar_hidden(self, hidden: bool):
-    self._torque_bar.set_hidden(hidden)
+    # Keep critical-alert hiding authoritative even if the user enables the bar.
+    self._torque_bar.set_hidden(hidden or not ui_state.acpilot_torque_bar)
 
   def set_can_draw_top_icons(self, can_draw_top_icons: bool):
     """Set whether to draw the top part of the HUD."""
