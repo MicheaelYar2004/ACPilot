@@ -57,7 +57,7 @@ class DiagnosticsLayout(NavScroller):
     if self._last_refresh >= 0 and now - self._last_refresh < 0.5:
       return
     self._last_refresh = now
-    values = snapshot(ui_state.sm, now)
+    values = snapshot(ui_state.sm, now, ui_state.acpilot_observer)
     for key, card in self._cards:
       value = values.get(key, "Unknown")
       if value != card.get_value():
