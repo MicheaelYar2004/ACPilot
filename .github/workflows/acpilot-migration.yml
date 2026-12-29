@@ -5,6 +5,7 @@ on:
     paths:
       - tools/acpilot_migration.py
       - tools/acpilot_appearance_test.py
+      - tools/acpilot_observer.py
       - openpilot/common/params_keys.h
       - openpilot/selfdrive/ui/ui_state.py
       - openpilot/selfdrive/ui/mici/onroad/**
@@ -30,3 +31,5 @@ jobs:
         run: python3 tools/acpilot_appearance_test.py
       - name: Compile changed UI sources
         run: python3 -m py_compile openpilot/selfdrive/ui/ui_state.py openpilot/selfdrive/ui/mici/onroad/{augmented_road_view,hud_renderer,model_renderer}.py
+      - name: Run offline coasting observer tests
+        run: python3 tools/acpilot_observer.py --self-test
