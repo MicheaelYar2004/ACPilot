@@ -255,5 +255,50 @@ class ChannelTransactionTests(unittest.TestCase):
     self.assertIn("SoftwareLayoutMici(allow_branch_selection=False)", settings.read_text())
 
 
+class ChannelGitBenchTests(unittest.TestCase):
+  """Local repository fixture, not the ACPilot repository or a vehicle updater."""
+  def test_moving_branch_rejected_and_pinned_release_recoverable(self):
+    import hashlib
+    import subprocess
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="acpilot-channel-rehearsal-") as tmp:
+      repo = Path(tmp)
+      def git(*args):
+        return subprocess.check_output(["git", "-C", str(repo), *args], stderr=subprocess.STDOUT)
+      def sha(ref):
+        return git("rev-parse", ref).decode().strip()
+      def artifact(ref):
+        return hashlib.sha256(git("archive", "--format=tar", ref)).hexdigest()
+      def revision(text):
+        (repo / "version.txt").write_text(text)
+        git("add", "version.txt")
+        git("commit", "-m", text)
+        return sha("HEAD")
+
+      git("init", "--initial-branch=master")
+      git("config", "user.name", "ACpilot software bench")
+      git("config", "user.email", "bench@example.invalid")
+      stable_sha = revision("stable fixture")
+      git("branch", "rollback-fixture", stable_sha)
+      git("checkout", "-b", "beta")
+      beta_sha = revision("beta fixture")
+      stable = channel.Release(channel.Channel.STABLE, stable_sha, artifact(stable_sha), True, True, True, True, True)
+      beta = channel.Release(channel.Channel.BETA, beta_sha, artifact(beta_sha), True, True, True, True, True)
+      registry = {r.channel: r for r in (stable, beta)}
+      plan = channel.prepare("master", stable_sha, channel.Channel.BETA, True, True, registry)
+      self.assertIsNotNone(plan)
+      moved_sha = revision("unapproved later beta fixture")
+      self.assertNotEqual(sha("beta"), beta_sha)
+      self.assertEqual(channel.verify_staged(plan, "beta", moved_sha, artifact(moved_sha), True, True).phase, "cancelled")
+      staged = channel.verify_staged(plan, "beta", beta_sha, artifact(beta_sha), True, True)
+      self.assertEqual(staged.phase, "staged")
+      failed = channel.verify_boot(staged, "beta", beta_sha, False, True)
+      self.assertEqual(failed.phase, "recovery_required")
+      self.assertEqual(sha("rollback-fixture"), stable_sha)
+      self.assertEqual(artifact("rollback-fixture"), stable.artifact_sha256)
+      self.assertEqual(channel.verify_recovery(failed, "master", sha("rollback-fixture"), True).phase, "rolled_back")
+
+
 if __name__ == "__main__":
   unittest.main(verbosity=2)
