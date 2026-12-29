@@ -163,7 +163,16 @@ class UIState:
     self.sm.update(0)
     self._update_state()
     self._update_status()
-    self.acpilot_observer.update(self.sm, self.started, time.monotonic(), self.received_since_started)
+    observer_now = time.monotonic()
+    self.acpilot_observer.update(self.sm, self.started, observer_now, self.received_since_started)
+    summary = self.acpilot_observer.take_log_report(observer_now)
+    if summary is not None:
+      try:
+        # Use stock nonblocking log IPC; route logging and uploads retain upstream policy.
+        cloudlog.event("acpilot_observer_summary", **summary)
+      except Exception:
+        # Diagnostics must not interrupt the native UI or driving alerts.
+        pass
     self._update_chestnut_state()
     device.update()
 
