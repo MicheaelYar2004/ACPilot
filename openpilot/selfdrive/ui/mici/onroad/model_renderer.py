@@ -20,6 +20,14 @@ STOP_SPEED = 1.0  # m/s, planned speed that counts as stopping
 STOP_APPEAR_DISTANCE = (8.0, 50.0)  # m
 STOP_LEAD_MARGIN = 15.0  # m, a lead this close past the stop is what it's stopping for
 
+ACPILOT_RAINBOW_PATH = Gradient(
+  start=(0.0, 1.0),
+  end=(0.0, 0.0),
+  colors=[rl.Color(215, 75, 255, 100), rl.Color(64, 150, 255, 95),
+          rl.Color(85, 235, 146, 85), rl.Color(255, 200, 80, 55), rl.Color(255, 100, 95, 0)],
+  stops=[0.0, 0.25, 0.5, 0.75, 1.0],
+)
+
 LANE_LINE_COLORS = {
   UIStatus.DISENGAGED: rl.Color(200, 200, 200, 255),
   UIStatus.OVERRIDE: rl.Color(255, 255, 255, 255),
@@ -258,7 +266,11 @@ class ModelRenderer(BaseModelRenderer):
     path_pts = self._path.projected_points + self._draw_offset()
 
     if not ui_state.has_longitudinal_control:
-      draw_polygon(self._rect, path_pts, gradient=_faded(STOCK_PATH_GRADIENT, self._visible))
+      # Only decorate the stock-ACC path during actual engagement. Keep the
+      # upstream disengaged/override state and longitudinal plan colors unchanged.
+      rainbow = ui_state.acpilot_rainbow and ui_state.status == UIStatus.ENGAGED
+      gradient = ACPILOT_RAINBOW_PATH if rainbow else STOCK_PATH_GRADIENT
+      draw_polygon(self._rect, path_pts, gradient=_faded(gradient, self._visible))
     elif len(self._path_gradient.colors) > 1:
       draw_polygon(self._rect, path_pts, gradient=_faded(self._path_gradient, self._visible))
     else:
