@@ -194,6 +194,37 @@ class DiagnosticsTests(unittest.TestCase):
     self.assertEqual(observer.report()["observer_samples"], "1")
     self.assertEqual(observer.report()["observer_missing"], "0")
 
+  def test_periodic_and_final_log_payloads(self):
+    observer = d.RuntimeObservation()
+    observer.update(self.sm, True, 100.0, lambda _: False)
+    self.assertIsNone(observer.take_log_report(100.0))
+    self.assertIsNone(observer.take_log_report(129.99))
+    observer.update(self.sm, True, 130.0, lambda _: False)
+    row = observer.take_log_report(130.0)
+    self.assertEqual(row, {"schema": 1, "phase": "periodic", "counts": {
+      "samples": 2, "missing": 2, "radar": 0, "vision": 0, "no_lead": 0}})
+    row["counts"]["samples"] = 999
+    self.assertEqual(observer.report()["observer_samples"], "2")
+    self.assertIsNone(observer.take_log_report(130.0))
+    observer.update(self.sm, False, 131.0, lambda _: False)
+    end = observer.take_log_report(131.0)
+    self.assertEqual(end["phase"], "end")
+    self.assertEqual(end["counts"]["samples"], 2)
+    observer.update(self.sm, False, 132.0, lambda _: False)
+    self.assertIsNone(observer.take_log_report(132.0))
+    observer.update(self.sm, True, 200.0, lambda _: False)
+    self.assertIsNone(observer.take_log_report(200.0))
+    self.assertEqual(observer.report()["observer_samples"], "1")
+
+  def test_observer_uses_only_stock_log_event(self):
+    tree = ast.parse((ROOT / "openpilot/selfdrive/ui/ui_state.py").read_text())
+    events = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+              and n.func.attr == "event" and n.args and isinstance(n.args[0], ast.Constant)
+              and n.args[0].value == "acpilot_observer_summary"]
+    self.assertEqual(len(events), 1)
+    self.assertIsInstance(events[0].func.value, ast.Name)
+    self.assertEqual(events[0].func.value.id, "cloudlog")
+
   def test_runtime_observer_hook_is_read_only(self):
     tree = ast.parse((ROOT / "openpilot/selfdrive/ui/ui_state.py").read_text())
     hooks = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
