@@ -8,6 +8,7 @@ on:
       - 'openpilot/**'
       - 'tools/acpilot_observer.py'
       - 'tools/acpilot_diagnostics_test.py'
+      - 'tools/acpilot_sound_audit.py'
       - 'SConstruct'
       - 'pyproject.toml'
       - 'uv.lock'
@@ -109,6 +110,81 @@ jobs:
       - name: Run upstream headless test suite
         timeout-minutes: 20
         run: ./tools/op.sh test
+      - name: Read pinned Stable alert assets for native software bench
+        uses: actions/checkout@v4
+        with:
+          ref: bfcd2ec602a6d97a532ade0d3c844ff18ba61944
+          path: legacy-sound-source
+          sparse-checkout: selfdrive/assets/sounds
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Exercise actual openpilot Soundd with fixed ACpilot candidates
+        run: |
+          .venv/bin/python - <<'PY'
+          import runpy
+          import tempfile
+          import shutil
+          import wave
+          import io
+          from pathlib import Path
+          from unittest.mock import patch
+
+          import numpy as np
+          from openpilot.selfdrive.ui import soundd
+
+          audit = runpy.run_path("tools/acpilot_sound_audit.py")
+          verified, metadata = audit["verify"](Path("legacy-sound-source/selfdrive/assets/sounds"))
+          direct = audit["DIRECT_REVIEW"]
+          assert len(verified) == 14 and direct == {"engage.wav", "disengage.wav", "refuse.wav"}
+          stock_path = Path(soundd.BASEDIR) / "openpilot/selfdrive/assets/sounds"
+          stock = soundd.Soundd()
+          alert = soundd.AudibleAlert
+          critical = (alert.warningSoft, alert.warningImmediateSystem, alert.warningImmediateUser)
+          checks = 0
+          with tempfile.TemporaryDirectory(prefix="acpilot-native-audio-") as directory:
+            destination = Path(directory) / "openpilot/selfdrive/assets/sounds"
+            destination.mkdir(parents=True)
+            for filename in {entry[0] for entry in soundd.sound_list.values()}:
+              if filename in direct:
+                (destination / filename).write_bytes(verified[filename])
+              else:
+                shutil.copyfile(stock_path / filename, destination / filename)
+            with patch.object(soundd, "BASEDIR", directory):
+              candidate = soundd.Soundd()
+            for key, (filename, loops, gain) in soundd.sound_list.items():
+              data = candidate.loaded_sounds[key]
+              assert data.size > 0 and np.isfinite(data).all() and np.max(np.abs(data)) <= 1.0
+              if filename not in direct:
+                np.testing.assert_array_equal(data, stock.loaded_sounds[key])
+              else:
+                with wave.open(io.BytesIO(verified[filename]), "rb") as wav:
+                  expected = np.frombuffer(wav.readframes(wav.getnframes()), dtype=np.int16).astype(np.float32) / 32768
+                np.testing.assert_array_equal(data, expected)
+              checks += 1
+            for key in (alert.engage, alert.disengage, alert.refuse):
+              candidate.current_volume = 1.0
+              candidate.update_alert(key)
+              samples = candidate.loaded_sounds[key]
+              result = candidate.get_sound_data(len(samples) + 16)
+              np.testing.assert_array_equal(result[:len(samples)], samples)
+              assert np.all(result[len(samples):] == 0)
+              checks += 1
+              for urgent in critical:
+                candidate.update_alert(alert.none)
+                candidate.update_alert(key)
+                candidate.get_sound_data(8)
+                candidate.update_alert(urgent)
+                assert candidate.current_alert == urgent and candidate.current_sound_frame == 0
+                expected = candidate.loaded_sounds[urgent]
+                np.testing.assert_array_equal(candidate.get_sound_data(len(expected) * 2), np.tile(expected, 2))
+                checks += 1
+            for key, maximum in soundd.critical_max_sounds.items():
+              assert soundd.sound_list[key][1] is None
+              np.testing.assert_array_equal(candidate.loaded_sounds[maximum], stock.loaded_sounds[maximum])
+              checks += 1
+          print(f"Native Soundd bench: {checks} checks passed; 3 exact legacy candidates, all other stock WAVs unchanged; no physical playback")
+          PY
       - name: Confirm result is software-only
         if: always()
         run: |
