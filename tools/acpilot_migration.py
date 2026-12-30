@@ -339,5 +339,103 @@ class ChannelGitBenchTests(unittest.TestCase):
       self.assertEqual(channel.verify_recovery(failed, "master", sha("rollback-fixture"), True).phase, "rolled_back")
 
 
+class ChannelFilesystemBenchTests(unittest.TestCase):
+  """Synthetic byte fixtures only; no device paths, archives, mounts, or installation.
+
+  A simulated abrupt stop between operations is not a physical power-loss test.
+  This exercises the exact-release contract with real file reads and renames.
+  """
+  def test_interrupted_switches_preserve_verified_source(self):
+    import hashlib
+    import json
+    import os
+    import tempfile
+
+    def digest(data):
+      return hashlib.sha256(data).hexdigest()
+
+    def atomic_fixture_write(path, data):
+      partial = path.with_suffix(".partial")
+      with partial.open("wb") as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+      os.replace(partial, path)
+      # Sync the directory entry on the Linux hosted bench.
+      if os.name == "posix":
+        fd = os.open(path.parent, os.O_RDONLY)
+        try:
+          os.fsync(fd)
+        finally:
+          os.close(fd)
+
+    stable_bytes = b"synthetic Stable image v1"
+    beta_bytes = b"synthetic Beta image v2"
+    stable = channel.Release(channel.Channel.STABLE, "1" * 40, digest(stable_bytes), True, True, True, True, True)
+    beta = channel.Release(channel.Channel.BETA, "2" * 40, digest(beta_bytes), True, True, True, True, True)
+    registry = {r.channel: r for r in (stable, beta)}
+
+    for stop in ("download incomplete", "candidate staged", "rollback saved", "journal saved", "replacement before healthy boot"):
+      with self.subTest(stop=stop), tempfile.TemporaryDirectory(prefix="acpilot-fixture-") as tmp:
+        root = Path(tmp)
+        active, backup, candidate, journal = (root / name for name in ("active.bin", "backup.bin", "candidate.bin", "transaction.json"))
+        atomic_fixture_write(active, stable_bytes)
+        plan = channel.prepare("master", stable.commit, channel.Channel.BETA, True, True, registry)
+        self.assertIsNotNone(plan)
+        if stop == "download incomplete":
+          atomic_fixture_write(candidate, beta_bytes[:5])
+          rejected = channel.verify_staged(plan, "beta", beta.commit, digest(candidate.read_bytes()), True, True)
+          self.assertEqual(rejected.phase, "cancelled")
+        else:
+          atomic_fixture_write(candidate, beta_bytes)
+          staged = channel.verify_staged(plan, "beta", beta.commit, digest(candidate.read_bytes()), True, True)
+          self.assertEqual(staged.phase, "staged")
+          if stop != "candidate staged":
+            atomic_fixture_write(backup, active.read_bytes())
+            self.assertEqual(digest(backup.read_bytes()), stable.artifact_sha256)
+            if stop != "rollback saved":
+              evidence = {"source": stable.commit, "source_hash": stable.artifact_sha256,
+                          "target": beta.commit, "target_hash": beta.artifact_sha256}
+              atomic_fixture_write(journal, json.dumps(evidence).encode())
+              if stop == "replacement before healthy boot":
+                atomic_fixture_write(active, candidate.read_bytes())
+                self.assertEqual(digest(active.read_bytes()), beta.artifact_sha256)
+
+        # Simulate restart at the chosen checkpoint, with no healthy boot attestation.
+        if digest(active.read_bytes()) != stable.artifact_sha256:
+          self.assertTrue(journal.is_file())
+          restored = json.loads(journal.read_text())
+          self.assertEqual(restored, {"source": stable.commit, "source_hash": stable.artifact_sha256,
+                                      "target": beta.commit, "target_hash": beta.artifact_sha256})
+          self.assertEqual(digest(backup.read_bytes()), restored["source_hash"])
+          failed = channel.verify_boot(staged, "beta", beta.commit, False, True)
+          self.assertEqual(failed.phase, "recovery_required")
+          atomic_fixture_write(active, backup.read_bytes())
+          self.assertEqual(channel.verify_recovery(failed, "master", stable.commit, True).phase, "rolled_back")
+        self.assertEqual(active.read_bytes(), stable_bytes)
+        self.assertEqual(digest(active.read_bytes()), stable.artifact_sha256)
+
+  def test_corrupted_rollback_has_no_success_attestation(self):
+    import hashlib
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="acpilot-fixture-") as tmp:
+      backup = Path(tmp) / "backup.bin"
+      original = b"synthetic Stable image"
+      backup.write_bytes(original)
+      stable_hash = hashlib.sha256(original).hexdigest()
+      stable = channel.Release(channel.Channel.STABLE, "1" * 40, stable_hash, True, True, True, True, True)
+      beta = channel.Release(channel.Channel.BETA, "2" * 40, "b" * 64, True, True, True, True, True)
+      plan = channel.prepare("master", stable.commit, channel.Channel.BETA, True, True,
+                             {r.channel: r for r in (stable, beta)})
+      staged = channel.verify_staged(plan, "beta", beta.commit, beta.artifact_sha256, True, True)
+      backup.write_bytes(b"corrupted snapshot")
+      integrity = hashlib.sha256(backup.read_bytes()).hexdigest() == stable_hash
+      self.assertFalse(integrity)
+      failed = channel.verify_boot(staged, "beta", beta.commit, False, integrity)
+      self.assertEqual(failed.phase, "recovery_required")
+      self.assertEqual(channel.verify_recovery(failed, "master", stable.commit, integrity), failed)
+
+
 if __name__ == "__main__":
   unittest.main(verbosity=2)
