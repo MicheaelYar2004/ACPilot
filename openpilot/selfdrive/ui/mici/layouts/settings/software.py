@@ -257,11 +257,19 @@ class SoftwareLayoutMici(NavScroller):
                                                         description="Remove openpilot from this device.",
                                                         description_icon=gui_app.texture("icons_mici/setup/factory_reset.png", 64, 64))
 
-    check_update_btn = CheckUpdateButton()
+    # ACpilot uses its separate pinned-release preview. Until that bridge and
+    # both channels are validated, omit generic floating-branch UI actions.
+    # This is a UI guard only; the upstream background updater is unchanged.
+    if allow_branch_selection:
+      check_update_btn = CheckUpdateButton()
+      update_widgets = [check_update_btn, InstallUpdateButton(), TargetBranchButton(check_update_btn)]
+    else:
+      locked = BigButton("updates locked", "release validation pending")
+      locked.set_enabled(False)
+      update_widgets = [locked]
+
     self._scroller.add_widgets([
       SoftwareInfoLayoutMici(),
-      check_update_btn,
-      InstallUpdateButton(),
-      *([TargetBranchButton(check_update_btn)] if allow_branch_selection else []),
+      *update_widgets,
       uninstall_openpilot_btn,
     ])
