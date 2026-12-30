@@ -255,6 +255,45 @@ class ChannelTransactionTests(unittest.TestCase):
     self.assertIn("SoftwareLayoutMici(allow_branch_selection=False)", settings.read_text())
 
 
+  def test_acpilot_software_menu_omits_generic_install_controls(self):
+    from types import SimpleNamespace as NS
+
+    source = CHANNEL_PATH.parent / "software.py"
+    tree = ast.parse(source.read_text())
+    layout = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "SoftwareLayoutMici")
+    calls = []
+
+    class Scroller:
+      def __init__(self):
+        self._scroller = NS(add_widgets=lambda widgets: setattr(self, "widgets", widgets))
+
+    class Button:
+      def __init__(self, *args, **kwargs):
+        self.args = args
+        self.enabled = True
+
+      def set_enabled(self, enabled):
+        self.enabled = enabled
+
+    def tracked(name):
+      def construct(*args):
+        calls.append(name)
+        return Button(name)
+      return construct
+
+    namespace = {"NavScroller": Scroller, "BigButton": Button, "SoftwareInfoLayoutMici": Button,
+                 "EngagedConfirmationButton": Button, "gui_app": NS(texture=lambda *args: None),
+                 **{name: tracked(name) for name in ("CheckUpdateButton", "InstallUpdateButton", "TargetBranchButton")}}
+    exec(compile(ast.Module(body=[layout], type_ignores=[]), str(source), "exec"), namespace)
+    software = namespace["SoftwareLayoutMici"]
+    locked = software(allow_branch_selection=False)
+    self.assertEqual(calls, [])
+    self.assertEqual(locked.widgets[1].args, ("updates locked", "release validation pending"))
+    self.assertFalse(locked.widgets[1].enabled)
+    software()
+    self.assertEqual(calls, ["CheckUpdateButton", "InstallUpdateButton", "TargetBranchButton"])
+
+
 class ChannelGitBenchTests(unittest.TestCase):
   """Local repository fixture, not the ACPilot repository or a vehicle updater."""
   def test_moving_branch_rejected_and_pinned_release_recoverable(self):
