@@ -6,6 +6,8 @@ on:
     paths:
       - '.github/workflows/acpilot-full-build.yml'
       - 'openpilot/**'
+      - 'tools/acpilot_observer.py'
+      - 'tools/acpilot_diagnostics_test.py'
       - 'SConstruct'
       - 'pyproject.toml'
       - 'uv.lock'
@@ -52,6 +54,58 @@ jobs:
       - name: Run actual native UI module imports
         run: |
           .venv/bin/python -c 'from openpilot.selfdrive.ui.mici.layouts.settings.settings import SettingsLayout; from openpilot.selfdrive.ui.mici.layouts.settings.acpilot_channel import APPROVED_RELEASES; assert not APPROVED_RELEASES; print("Native imports passed; device release registry remains empty")'
+      - name: Verify observer summaries through actual route serialization
+        run: |
+          .venv/bin/python - <<'PY'
+          import io
+          import logging
+          import runpy
+          import tempfile
+          from pathlib import Path
+
+          import zstandard
+          from openpilot.cereal import messaging
+          from openpilot.common.logging_extra import SwagFormatter, SwagLogger
+          from openpilot.selfdrive.ui.mici.layouts.settings.acpilot_diagnostics import RuntimeObservation
+
+          observer = RuntimeObservation()
+          topics = ["carState", "radarState", "modelV2"]
+          sm = messaging.SubMaster(topics)
+          messages = [messaging.new_message(topic, valid=True) for topic in topics]
+          messages[1].radarState.leadOne.present = True
+          messages[1].radarState.leadOne.radar = True
+          sm.update_msgs(1.0, [message.as_reader() for message in messages])
+          sm.update_msgs(1.5, [message.as_reader() for message in messages])
+          observer.update(sm, True, 1.5, lambda topic: True)
+          observer.update(sm, False, 2.0, lambda topic: True)
+          summary = observer.take_log_report(2.0)
+          assert summary == {"schema": 1, "phase": "end", "counts": {
+            "samples": 1, "missing": 0, "radar": 1, "vision": 0, "no_lead": 0}}
+
+          stream = io.StringIO()
+          logger = SwagLogger()
+          logger.setLevel(logging.INFO)
+          logger.bind(dongle_id="synthetic-test-id")
+          handler = logging.StreamHandler(stream)
+          handler.setFormatter(SwagFormatter(logger))
+          logger.addHandler(handler)
+          logger.event("acpilot_observer_summary", **summary)
+          logger.info("unrelated diagnostic")
+          records = stream.getvalue().splitlines()
+          assert len(records) == 2
+          events = [
+            messaging.new_message(None, valid=False, logMessage=records[0]),
+            messaging.new_message(None, valid=True, logMessage=records[1]),
+            messaging.new_message(None, valid=True, logMessage=records[0]),
+          ]
+          payload = b"".join(event.to_bytes() for event in events)
+          reader = runpy.run_path("tools/acpilot_observer.py")["logged_summaries"]
+          with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "rlog.zst"
+            path.write_bytes(zstandard.ZstdCompressor().compress(payload))
+            assert list(reader(path)) == [summary]
+          print("Validated real Cereal messages, SwagFormatter, compressed rlog and privacy-filtered extraction")
+          PY
       - name: Run upstream headless test suite
         timeout-minutes: 20
         run: ./tools/op.sh test
